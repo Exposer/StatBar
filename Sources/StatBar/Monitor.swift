@@ -42,11 +42,13 @@ enum Module: String, CaseIterable, Identifiable {
 
 enum Prefs {
     static func register() {
-        var d: [String: Any] = ["interval": 2.0, "fahrenheit": false]
+        var d: [String: Any] = ["interval": 2.0, "fahrenheit": false, "showGraphs": true, "combineCore": true]
         for m in Module.allCases { d[m.key] = m.defaultEnabled }
         UserDefaults.standard.register(defaults: d)
     }
     static var interval: Double { max(0.5, UserDefaults.standard.double(forKey: "interval")) }
+    static var combineCore: Bool { UserDefaults.standard.bool(forKey: "combineCore") }
+    static var showGraphs: Bool { UserDefaults.standard.bool(forKey: "showGraphs") }
     static var fahrenheit: Bool { UserDefaults.standard.bool(forKey: "fahrenheit") }
 }
 

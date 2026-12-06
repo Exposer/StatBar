@@ -7,17 +7,37 @@ final class StatusController: NSObject, NSPopoverDelegate {
     private var popover: NSPopover?
     private var shownModule: Module?
     private let monitor = Monitor.shared
-    private var lastEnabled: [Module] = []
+    private var lastSignature = ""
+    static let coreModules: [Module] = [.cpu, .gpu, .memory]
+
+    /// Enabled core modules merged into one item when the option is on.
+    private func coreGroup(_ enabled: [Module]) -> [Module] {
+        let core = enabled.filter { Self.coreModules.contains($0) }
+        return Prefs.combineCore && core.count >= 2 ? core : []
+    }
+
+    /// Modules that get their own status item.
+    private func hosts(_ enabled: [Module]) -> [Module] {
+        let g = coreGroup(enabled)
+        guard let first = g.first else { return enabled }
+        return enabled.filter { !g.contains($0) || $0 == first }
+    }
+
+    func group(for host: Module) -> [Module] {
+        let g = coreGroup(Module.allCases.filter(\.isEnabled))
+        return g.first == host ? g : [host]
+    }
 
     func reconcile() {
         let enabled = Module.allCases.filter(\.isEnabled)
-        guard enabled != lastEnabled else { return }
-        lastEnabled = enabled
+        let sig = enabled.map(\.rawValue).joined(separator: ",") + (Prefs.combineCore ? "|C" : "")
+        guard sig != lastSignature else { return }
+        lastSignature = sig
         closePopover()
         for (_, it) in items { NSStatusBar.system.removeStatusItem(it) }
         items = [:]
         // Later-created items appear further left, so create in reverse for natural order.
-        for m in enabled.reversed() {
+        for m in hosts(enabled).reversed() {
             let it = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
             it.button?.target = self
             it.button?.action = #selector(clicked(_:))
@@ -32,25 +52,44 @@ final class StatusController: NSObject, NSPopoverDelegate {
         for (m, it) in items { it.button?.image = render(m) }
     }
 
+    private func g(_ h: [Double]) -> [Double]? { Prefs.showGraphs ? h : nil }
+
     private func render(_ m: Module) -> NSImage {
+        let grp = group(for: m)
+        if grp.count > 1 {
+            return MenuBarRenderer.columns(grp.map { mod in
+                switch mod {
+                case .cpu:
+                    return .init(label: "CPU", value: String(format: "%.0f%%", monitor.cpu.total),
+                                 fraction: monitor.cpu.total / 100, color: .systemBlue)
+                case .gpu:
+                    return .init(label: "GPU", value: monitor.gpu.available ? String(format: "%.0f%%", monitor.gpu.util) : "–",
+                                 fraction: monitor.gpu.util / 100, color: .systemPurple)
+                default:
+                    let c: NSColor = monitor.mem.pressure >= 4 ? .systemRed : monitor.mem.pressure >= 2 ? .systemOrange : .systemGreen
+                    return .init(label: "MEM", value: String(format: "%.0f%%", monitor.mem.usedFraction * 100),
+                                 fraction: monitor.mem.usedFraction, color: c)
+                }
+            })
+        }
         switch m {
         case .cpu:
             return MenuBarRenderer.image(symbol: nil, lines: ["CPU", String(format: "%.0f%%", monitor.cpu.total)],
-                                         graph: monitor.cpuHistory, color: .systemBlue)
+                                         graph: g(monitor.cpuHistory), color: .systemBlue)
         case .gpu:
             return MenuBarRenderer.image(symbol: nil, lines: ["GPU", monitor.gpu.available ? String(format: "%.0f%%", monitor.gpu.util) : "–"],
-                                         graph: monitor.gpuHistory, color: .systemPurple)
+                                         graph: g(monitor.gpuHistory), color: .systemPurple)
         case .fans:
             let rpm = monitor.fans.map(\.rpm).max()
             return MenuBarRenderer.image(symbol: "fan", lines: [rpm.map { String(format: "%.0f RPM", $0) } ?? "–"])
         case .memory:
             let c: NSColor = monitor.mem.pressure >= 4 ? .systemRed : monitor.mem.pressure >= 2 ? .systemOrange : .systemGreen
             return MenuBarRenderer.image(symbol: nil, lines: ["MEM", String(format: "%.0f%%", monitor.mem.usedFraction * 100)],
-                                         graph: monitor.memHistory, color: c)
+                                         graph: g(monitor.memHistory), color: c)
         case .disk:
             return MenuBarRenderer.image(symbol: "internaldrive", lines: [Fmt.fileBytes(monitor.disk.free)])
         case .network:
-            return MenuBarRenderer.image(symbol: nil, lines: ["↓ " + Fmt.rate(monitor.net.down), "↑ " + Fmt.rate(monitor.net.up)])
+            return MenuBarRenderer.image(symbol: nil, lines: ["↓" + Fmt.compactRate(monitor.net.down), "↑" + Fmt.compactRate(monitor.net.up)])
         case .battery:
             let b = monitor.battery
             guard b.present else { return MenuBarRenderer.image(symbol: "powerplug", lines: ["AC"]) }
@@ -82,7 +121,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
         p.behavior = .transient
         p.delegate = self
         p.contentViewController = NSHostingController(
-            rootView: ModuleDetailView(module: m).environmentObject(monitor))
+            rootView: ModuleDetailView(module: m, group: group(for: m)).environmentObject(monitor))
         p.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover = p
         shownModule = m

@@ -12,6 +12,8 @@ struct ModuleToggle: View {
 struct SettingsView: View {
     @AppStorage("interval") private var interval = 2.0
     @AppStorage("fahrenheit") private var fahrenheit = false
+    @AppStorage("showGraphs") private var showGraphs = true
+    @AppStorage("combineCore") private var combineCore = true
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
@@ -23,6 +25,8 @@ struct SettingsView: View {
                 Picker("刷新间隔", selection: $interval) {
                     Text("1 秒").tag(1.0); Text("2 秒").tag(2.0); Text("5 秒").tag(5.0)
                 }
+                Toggle("合并 CPU / GPU / 内存为一项", isOn: $combineCore)
+                Toggle("菜单栏显示迷你图（关闭可节省空间）", isOn: $showGraphs)
                 Toggle("使用华氏度", isOn: $fahrenheit)
                 Toggle("登录时启动", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, v in

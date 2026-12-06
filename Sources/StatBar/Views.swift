@@ -70,13 +70,22 @@ struct ProcList: View {
 
 struct ModuleDetailView: View {
     let module: Module
+    var group: [Module] = []
+    @State private var selected: Module?
     @EnvironmentObject var m: Monitor
+    private var current: Module { selected ?? module }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label(module.title, systemImage: module.symbol).font(.headline)
-                Spacer()
+                if group.count > 1 {
+                    Picker("", selection: Binding(get: { current }, set: { selected = $0 })) {
+                        ForEach(group) { Text($0.title).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden()
+                } else {
+                    Label(module.title, systemImage: module.symbol).font(.headline)
+                    Spacer()
+                }
                 Button { SettingsWindow.show() } label: { Image(systemName: "gearshape") }
                     .buttonStyle(.borderless)
             }
@@ -88,7 +97,7 @@ struct ModuleDetailView: View {
     }
 
     @ViewBuilder private var content: some View {
-        switch module {
+        switch current {
         case .cpu: cpuView
         case .gpu: gpuView
         case .fans: fanView
