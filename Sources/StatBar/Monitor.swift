@@ -33,7 +33,6 @@ enum Module: String, CaseIterable, Identifiable {
     var key: String { "enabled.\(rawValue)" }
     var defaultEnabled: Bool {
         switch self {
-        case .disk, .clock: return false
         case .fans: return FanCollector.count > 0
         default: return true
         }
