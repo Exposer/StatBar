@@ -12,6 +12,12 @@ macOS 菜单栏系统监控，iStat Menus 的轻量替代。纯 Swift（SwiftUI 
   <img src="docs/popover-clock.png" width="260" alt="时钟">
 </p>
 
+<p>
+  <img src="docs/popover-network.png" width="260" alt="网络">
+  <img src="docs/popover-disk.png" width="260" alt="磁盘">
+  <img src="docs/popover-fans.png" width="260" alt="风扇">
+</p>
+
 ## 功能
 
 | 模块 | 菜单栏显示 | 详情 |
