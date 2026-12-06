@@ -8,14 +8,19 @@ macOS 菜单栏系统监控，iStat Menus 的轻量替代。纯 Swift（SwiftUI 
 
 <p>
   <img src="docs/popover-cpu.png" width="260" alt="CPU 详情">
-  <img src="docs/popover-sensors.png" width="260" alt="传感器">
-  <img src="docs/popover-clock.png" width="260" alt="时钟">
+  <img src="docs/popover-gpu.png" width="260" alt="GPU">
+  <img src="docs/popover-memory.png" width="260" alt="内存">
 </p>
 
 <p>
   <img src="docs/popover-network.png" width="260" alt="网络">
   <img src="docs/popover-disk.png" width="260" alt="磁盘">
   <img src="docs/popover-fans.png" width="260" alt="风扇">
+</p>
+
+<p>
+  <img src="docs/popover-sensors.png" width="260" alt="传感器">
+  <img src="docs/popover-clock.png" width="260" alt="时钟">
 </p>
 
 ## 功能
