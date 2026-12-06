@@ -1,5 +1,6 @@
 #!/bin/bash
 # Builds StatBar.app (release, ad-hoc signed) into ./build
+# Usage: ./build_app.sh [--install]   (--install copies to /Applications, relaunches, enables login item)
 set -euo pipefail
 cd "$(dirname "$0")"
 swift build -c release
@@ -28,3 +29,14 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 EOF
 codesign --force --sign - "$APP"
 echo "Built $APP"
+
+if [[ "${1:-}" == "--install" ]]; then
+    DEST="/Applications/StatBar.app"
+    pkill -x StatBar || true
+    sleep 1
+    rm -rf "$DEST"
+    cp -R "$APP" "$DEST"
+    "$DEST/Contents/MacOS/StatBar" --enable-login
+    open "$DEST"
+    echo "Installed $DEST"
+fi

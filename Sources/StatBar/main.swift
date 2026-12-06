@@ -1,4 +1,21 @@
 import AppKit
+import ServiceManagement
+
+// CLI helpers: StatBar --login-status | --enable-login | --disable-login
+if let flag = CommandLine.arguments.dropFirst().first, flag.hasSuffix("-login") || flag == "--login-status" {
+    do {
+        if flag == "--enable-login" { try SMAppService.mainApp.register() }
+        if flag == "--disable-login" { try SMAppService.mainApp.unregister() }
+    } catch { print("error: \(error.localizedDescription)") }
+    switch SMAppService.mainApp.status {
+    case .enabled: print("enabled")
+    case .requiresApproval: print("requiresApproval")
+    case .notRegistered: print("notRegistered")
+    case .notFound: print("notFound")
+    @unknown default: print("unknown")
+    }
+    exit(0)
+}
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
