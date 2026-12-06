@@ -1,0 +1,272 @@
+import SwiftUI
+import Charts
+
+struct HistoryChart: View {
+    let values: [Double]
+    var color: Color = .blue
+    var maxY: Double?
+
+    var body: some View {
+        let top = maxY ?? max(values.max() ?? 1, 1)
+        Chart {
+            ForEach(Array(values.enumerated()), id: \.offset) { i, v in
+                AreaMark(x: .value("t", i), y: .value("v", v))
+                    .foregroundStyle(color.opacity(0.25))
+                    .interpolationMethod(.monotone)
+                LineMark(x: .value("t", i), y: .value("v", v))
+                    .foregroundStyle(color)
+                    .interpolationMethod(.monotone)
+            }
+        }
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .chartXScale(domain: 0...(Monitor.historyLength - 1))
+        .chartYScale(domain: 0...top)
+        .frame(height: 60)
+    }
+}
+
+struct Row: View {
+    let label: String
+    let value: String
+    var body: some View {
+        HStack { Text(label).foregroundStyle(.secondary); Spacer(); Text(value).monospacedDigit() }
+            .font(.callout)
+    }
+}
+
+struct Bar: View {
+    let fraction: Double
+    var color: Color = .blue
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.quaternary)
+                Capsule().fill(color).frame(width: g.size.width * min(1, max(0, fraction)))
+            }
+        }
+        .frame(height: 6)
+    }
+}
+
+struct SectionTitle: View {
+    let text: String
+    var body: some View { Text(text).font(.caption).foregroundStyle(.secondary).padding(.top, 4) }
+}
+
+struct ProcList: View {
+    let procs: [ProcInfo]
+    let showMem: Bool
+    var body: some View {
+        ForEach(procs) { p in
+            HStack {
+                Text(p.name).lineLimit(1)
+                Spacer()
+                Text(showMem ? Fmt.bytes(p.rssBytes) : String(format: "%.1f%%", p.cpu)).monospacedDigit()
+            }.font(.callout)
+        }
+    }
+}
+
+struct ModuleDetailView: View {
+    let module: Module
+    @EnvironmentObject var m: Monitor
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(module.title, systemImage: module.symbol).font(.headline)
+                Spacer()
+                Button { SettingsWindow.show() } label: { Image(systemName: "gearshape") }
+                    .buttonStyle(.borderless)
+            }
+            Divider()
+            content
+        }
+        .padding(14)
+        .frame(width: 300)
+    }
+
+    @ViewBuilder private var content: some View {
+        switch module {
+        case .cpu: cpuView
+        case .gpu: gpuView
+        case .fans: fanView
+        case .memory: memView
+        case .disk: diskView
+        case .network: netView
+        case .battery: batteryView
+        case .sensors: sensorView
+        case .clock: ClockView()
+        }
+    }
+
+    private var cpuView: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(String(format: "%.1f%%", m.cpu.total)).font(.system(size: 28, weight: .semibold)).monospacedDigit()
+            HistoryChart(values: m.cpuHistory, color: .blue, maxY: 100)
+            Row(label: "用户", value: String(format: "%.1f%%", m.cpu.user))
+            Row(label: "系统", value: String(format: "%.1f%%", m.cpu.system))
+            Row(label: "空闲", value: String(format: "%.1f%%", max(0, 100 - m.cpu.total)))
+            Row(label: "平均负载", value: m.cpu.load.map { String(format: "%.2f", $0) }.joined(separator: "  "))
+            SectionTitle(text: "各核心")
+            HStack(alignment: .bottom, spacing: 3) {
+                ForEach(Array(m.cpu.perCore.enumerated()), id: \.offset) { _, v in
+                    ZStack(alignment: .bottom) {
+                        RoundedRectangle(cornerRadius: 2).fill(.quaternary)
+                        RoundedRectangle(cornerRadius: 2).fill(.blue).frame(height: max(2, 36 * v / 100))
+                    }.frame(height: 36)
+                }
+            }
+            SectionTitle(text: "占用最高的进程")
+            ProcList(procs: m.topCPU, showMem: false)
+        }
+    }
+
+    private var gpuView: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !m.gpu.available {
+                Text("未读取到 GPU 数据").foregroundStyle(.secondary)
+            } else {
+                Text(m.gpu.name).font(.callout.weight(.medium))
+                Text(String(format: "%.0f%%", m.gpu.util)).font(.system(size: 28, weight: .semibold)).monospacedDigit()
+                HistoryChart(values: m.gpuHistory, color: .purple, maxY: 100)
+                if let r = m.gpu.renderer { Row(label: "渲染器", value: String(format: "%.0f%%", r)) }
+                if let t = m.gpu.tiler { Row(label: "Tiler", value: String(format: "%.0f%%", t)) }
+                if let u = m.gpu.memUsed { Row(label: "显存占用", value: Fmt.bytes(u)) }
+                if let t = m.gpu.tempC { Row(label: "温度", value: Fmt.temp(t)) }
+            }
+        }
+    }
+
+    private var fanView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if m.fans.isEmpty {
+                Text("此设备没有风扇或无法读取").foregroundStyle(.secondary)
+            } else {
+                ForEach(m.fans) { f in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Row(label: "风扇 \(f.id + 1)", value: String(format: "%.0f RPM", f.rpm))
+                        Bar(fraction: f.fraction, color: .teal)
+                        Row(label: "范围", value: String(format: "%.0f – %.0f RPM", f.min, f.max))
+                    }
+                }
+            }
+        }
+    }
+
+    private var memView: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("\(Fmt.bytes(m.mem.used)) / \(Fmt.bytes(m.mem.total))").font(.title3.weight(.semibold)).monospacedDigit()
+            HistoryChart(values: m.memHistory, color: pressureColor, maxY: 100)
+            HStack {
+                Text("内存压力").foregroundStyle(.secondary)
+                Spacer()
+                Circle().fill(pressureColor).frame(width: 9, height: 9)
+                Text(m.mem.pressure >= 4 ? "严重" : m.mem.pressure >= 2 ? "警告" : "正常")
+            }.font(.callout)
+            Row(label: "App 内存", value: Fmt.bytes(m.mem.app))
+            Row(label: "联动内存", value: Fmt.bytes(m.mem.wired))
+            Row(label: "已压缩", value: Fmt.bytes(m.mem.compressed))
+            Row(label: "缓存文件", value: Fmt.bytes(m.mem.cached))
+            Row(label: "交换", value: "\(Fmt.bytes(m.mem.swapUsed)) / \(Fmt.bytes(m.mem.swapTotal))")
+            SectionTitle(text: "占用最高的进程")
+            ProcList(procs: m.topMem, showMem: true)
+        }
+    }
+
+    private var pressureColor: Color { m.mem.pressure >= 4 ? .red : m.mem.pressure >= 2 ? .orange : .green }
+
+    private var diskView: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(m.disk.name).font(.callout.weight(.medium))
+            Bar(fraction: m.disk.usedFraction, color: m.disk.usedFraction > 0.9 ? .red : .blue)
+            Row(label: "已用", value: Fmt.fileBytes(m.disk.total &- m.disk.free))
+            Row(label: "可用", value: Fmt.fileBytes(m.disk.free))
+            Row(label: "总容量", value: Fmt.fileBytes(m.disk.total))
+            SectionTitle(text: "读取 \(Fmt.rate(m.disk.readRate))")
+            HistoryChart(values: m.diskReadHistory, color: .green)
+            SectionTitle(text: "写入 \(Fmt.rate(m.disk.writeRate))")
+            HistoryChart(values: m.diskWriteHistory, color: .orange)
+        }
+    }
+
+    private var netView: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SectionTitle(text: "下载 \(Fmt.rate(m.net.down))")
+            HistoryChart(values: m.downHistory, color: .green)
+            SectionTitle(text: "上传 \(Fmt.rate(m.net.up))")
+            HistoryChart(values: m.upHistory, color: .red)
+            Row(label: "本次运行已下载", value: Fmt.fileBytes(m.net.totalDown))
+            Row(label: "本次运行已上传", value: Fmt.fileBytes(m.net.totalUp))
+        }
+    }
+
+    private var batteryView: some View {
+        let b = m.battery
+        return VStack(alignment: .leading, spacing: 6) {
+            if !b.present {
+                Text("未检测到电池（使用电源适配器）").foregroundStyle(.secondary)
+            } else {
+                Text("\(b.percent)%").font(.system(size: 28, weight: .semibold)).monospacedDigit()
+                Bar(fraction: Double(b.percent) / 100, color: b.percent <= 20 && !b.charging ? .red : .green)
+                Row(label: "状态", value: b.charging ? "充电中" : b.onAC ? "已接通电源" : "使用电池")
+                if let t = b.minutesRemaining { Row(label: b.charging ? "充满还需" : "剩余时间", value: Fmt.minutes(t)) }
+                if let w = b.watts { Row(label: "功率", value: String(format: "%.1f W", abs(w))) }
+                if let h = b.health { Row(label: "健康度", value: String(format: "%.0f%%", h * 100)) }
+                if let c = b.cycles { Row(label: "循环次数", value: "\(c)") }
+                if let t = b.tempC { Row(label: "电池温度", value: Fmt.temp(t)) }
+            }
+        }
+    }
+
+    private var sensorView: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Row(label: "热状态", value: thermalText)
+            if m.sensors.readings.isEmpty {
+                Text("未读取到传感器数据").foregroundStyle(.secondary).font(.callout)
+            } else {
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(m.sensors.readings) { r in Row(label: r.name, value: Fmt.temp(r.celsius)) }
+                    }
+                }.frame(maxHeight: 260)
+            }
+        }
+    }
+
+    private var thermalText: String {
+        switch m.sensors.thermal {
+        case .nominal: return "正常"
+        case .fair: return "轻微"
+        case .serious: return "严重"
+        case .critical: return "危急"
+        @unknown default: return "未知"
+        }
+    }
+}
+
+struct ClockView: View {
+    @State private var date = Date()
+    private let zones = ["Asia/Shanghai", "Asia/Tokyo", "Europe/London", "America/New_York", "America/Los_Angeles"]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            DatePicker("", selection: $date, displayedComponents: .date)
+                .datePickerStyle(.graphical).labelsHidden()
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                VStack(spacing: 4) {
+                    ForEach(zones, id: \.self) { z in
+                        Row(label: z.split(separator: "/").last!.replacingOccurrences(of: "_", with: " "),
+                            value: format(ctx.date, z))
+                    }
+                }
+            }
+        }
+    }
+    private func format(_ d: Date, _ zone: String) -> String {
+        let f = DateFormatter()
+        f.timeZone = TimeZone(identifier: zone)
+        f.dateFormat = "MM-dd HH:mm:ss"
+        return f.string(from: d)
+    }
+}
