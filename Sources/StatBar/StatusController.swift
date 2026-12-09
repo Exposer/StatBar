@@ -4,29 +4,22 @@ import SwiftUI
 @MainActor
 final class StatusController: NSObject, NSPopoverDelegate {
     private var items: [Module: NSStatusItem] = [:]
+    private var fallback: NSStatusItem?
     private var popover: NSPopover?
     private var shownModule: Module?
     private let monitor = Monitor.shared
     private var lastSignature = ""
+    /// Modules merged into one status item, kept in sync with the preferences.
+    private var grouped: [Module: [Module]] = [:]
     static let coreModules: [Module] = [.cpu, .gpu, .memory]
 
-    /// Enabled core modules merged into one item when the option is on.
-    private func coreGroup(_ enabled: [Module]) -> [Module] {
-        let core = enabled.filter { Self.coreModules.contains($0) }
-        return Prefs.combineCore && core.count >= 2 ? core : []
-    }
+    private static let clockFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEE HH:mm"
+        return f
+    }()
 
-    /// Modules that get their own status item.
-    private func hosts(_ enabled: [Module]) -> [Module] {
-        let g = coreGroup(enabled)
-        guard let first = g.first else { return enabled }
-        return enabled.filter { !g.contains($0) || $0 == first }
-    }
-
-    func group(for host: Module) -> [Module] {
-        let g = coreGroup(Module.allCases.filter(\.isEnabled))
-        return g.first == host ? g : [host]
-    }
+    func group(for host: Module) -> [Module] { grouped[host] ?? [host] }
 
     func reconcile() {
         let enabled = Module.allCases.filter(\.isEnabled)
@@ -36,16 +29,38 @@ final class StatusController: NSObject, NSPopoverDelegate {
         closePopover()
         for (_, it) in items { NSStatusBar.system.removeStatusItem(it) }
         items = [:]
+        if let f = fallback {
+            NSStatusBar.system.removeStatusItem(f)
+            fallback = nil
+        }
+
+        // Enabled core modules share one item when the option is on.
+        let core = enabled.filter { Self.coreModules.contains($0) }
+        let group = Prefs.combineCore && core.count >= 2 ? core : []
+        grouped = group.isEmpty ? [:] : [group[0]: group]
+        let hosts = group.isEmpty ? enabled : enabled.filter { !group.contains($0) || $0 == group[0] }
+
         // Later-created items appear further left, so create in reverse for natural order.
-        for m in hosts(enabled).reversed() {
-            let it = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        for m in hosts.reversed() { items[m] = makeItem(m) }
+
+        // With no module enabled there would be no way back to the settings window.
+        if items.isEmpty {
+            let it = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            it.button?.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "StatBar")
             it.button?.target = self
-            it.button?.action = #selector(clicked(_:))
-            it.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            it.button?.tag = Module.allCases.firstIndex(of: m) ?? 0
-            items[m] = it
+            it.button?.action = #selector(openSettings)
+            fallback = it
         }
         refresh()
+    }
+
+    private func makeItem(_ m: Module) -> NSStatusItem {
+        let it = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        it.button?.target = self
+        it.button?.action = #selector(clicked(_:))
+        it.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        it.button?.tag = Module.allCases.firstIndex(of: m) ?? 0
+        return it
     }
 
     func refresh() {
@@ -75,37 +90,41 @@ final class StatusController: NSObject, NSPopoverDelegate {
         switch m {
         case .cpu:
             return MenuBarRenderer.image(symbol: nil, lines: ["CPU", String(format: "%.0f%%", monitor.cpu.total)],
-                                         graph: g(monitor.cpuHistory), color: .systemBlue)
+                                         graph: g(monitor.cpuHistory), color: .systemBlue, reservedText: "100%")
         case .gpu:
             return MenuBarRenderer.image(symbol: nil, lines: ["GPU", monitor.gpu.available ? String(format: "%.0f%%", monitor.gpu.util) : "–"],
-                                         graph: g(monitor.gpuHistory), color: .systemPurple)
+                                         graph: g(monitor.gpuHistory), color: .systemPurple, reservedText: "100%")
         case .fans:
             let rpm = monitor.fans.map(\.rpm).max()
-            return MenuBarRenderer.image(symbol: "fan", lines: [rpm.map { String(format: "%.0f RPM", $0) } ?? "–"])
+            return MenuBarRenderer.image(symbol: "fan", lines: [rpm.map { String(format: "%.0f RPM", $0) } ?? "–"],
+                                         reservedText: "99999 RPM")
         case .memory:
             let c: NSColor = monitor.mem.pressure >= 4 ? .systemRed : monitor.mem.pressure >= 2 ? .systemOrange : .systemGreen
             return MenuBarRenderer.image(symbol: nil, lines: ["MEM", String(format: "%.0f%%", monitor.mem.usedFraction * 100)],
-                                         graph: g(monitor.memHistory), color: c)
+                                         graph: g(monitor.memHistory), color: c, reservedText: "100%")
         case .disk:
-            return MenuBarRenderer.image(symbol: "internaldrive", lines: [Fmt.fileBytes(monitor.disk.free)])
+            return MenuBarRenderer.image(symbol: "internaldrive", lines: [Fmt.fileBytes(monitor.disk.free)],
+                                         reservedText: "999.9 TB")
         case .network:
-            return MenuBarRenderer.image(symbol: nil, lines: ["↓" + Fmt.compactRate(monitor.net.down), "↑" + Fmt.compactRate(monitor.net.up)])
+            return MenuBarRenderer.image(symbol: nil, lines: ["↓" + Fmt.compactRate(monitor.net.down), "↑" + Fmt.compactRate(monitor.net.up)],
+                                         reservedText: "↓999.9G")
         case .battery:
             let b = monitor.battery
-            guard b.present else { return MenuBarRenderer.image(symbol: "powerplug", lines: ["AC"]) }
+            guard b.present else { return MenuBarRenderer.image(symbol: "powerplug", lines: ["AC"], reservedText: "100%") }
             let sym = b.charging ? "battery.100.bolt" : b.percent > 85 ? "battery.100"
                 : b.percent > 60 ? "battery.75" : b.percent > 35 ? "battery.50" : b.percent > 10 ? "battery.25" : "battery.0"
-            return MenuBarRenderer.image(symbol: sym, lines: ["\(b.percent)%"])
+            return MenuBarRenderer.image(symbol: sym, lines: ["\(b.percent)%"], reservedText: "100%")
         case .sensors:
             let t = monitor.sensors.cpu.map { Fmt.temp($0) } ?? "–"
-            return MenuBarRenderer.image(symbol: "thermometer.medium", lines: [t])
+            return MenuBarRenderer.image(symbol: "thermometer.medium", lines: [t],
+                                         reservedText: Prefs.fahrenheit ? "999°F" : "999°C")
         case .clock:
-            let f = DateFormatter(); f.dateFormat = "EEE HH:mm"
-            return MenuBarRenderer.image(symbol: nil, lines: [f.string(from: Date())])
+            return MenuBarRenderer.image(symbol: nil, lines: [Self.clockFormatter.string(from: Date())])
         }
     }
 
     @objc private func clicked(_ sender: NSStatusBarButton) {
+        guard Module.allCases.indices.contains(sender.tag) else { return }
         let m = Module.allCases[sender.tag]
         if NSApp.currentEvent?.type == .rightMouseUp {
             showMenu(for: m)
@@ -120,8 +139,11 @@ final class StatusController: NSObject, NSPopoverDelegate {
         let p = NSPopover()
         p.behavior = .transient
         p.delegate = self
+        let visibleHeight = button.window?.screen?.visibleFrame.height ?? NSScreen.main?.visibleFrame.height ?? 800
+        let maxDetailHeight = max(160, visibleHeight - 96)
         p.contentViewController = NSHostingController(
-            rootView: ModuleDetailView(module: m, group: group(for: m)).environmentObject(monitor))
+            rootView: ModuleDetailView(module: m, group: group(for: m), maxDetailHeight: maxDetailHeight)
+                .environmentObject(monitor))
         p.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover = p
         shownModule = m

@@ -32,7 +32,9 @@ struct DiskStats {
     var readRate = 0.0
     var writeRate = 0.0
     var name = "Macintosh HD"
-    var usedFraction: Double { total == 0 ? 0 : Double(total - free) / Double(total) }
+    /// APFS reports available-for-important-usage (purgeable included), which can exceed the size.
+    var used: UInt64 { total > free ? total - free : 0 }
+    var usedFraction: Double { total == 0 ? 0 : Double(used) / Double(total) }
 }
 
 struct NetStats {
@@ -61,8 +63,14 @@ struct SensorReading: Identifiable {
 struct SensorStats {
     var readings: [SensorReading] = []
     var cpu: Double? {
-        let v = readings.filter { $0.name.lowercased().contains("tdie") }.map(\.celsius)
-        if !v.isEmpty { return v.reduce(0, +) / Double(v.count) }
+        let die = readings.filter { $0.name.lowercased().contains("tdie") }.map(\.celsius)
+        if !die.isEmpty { return die.reduce(0, +) / Double(die.count) }
+        // Intel Macs name the core sensors after the CPU itself.
+        let cores = readings.filter { r in
+            let n = r.name.lowercased()
+            return n.contains("cpu") || n.contains("core") || n.contains("pacc") || n.contains("eacc")
+        }.map(\.celsius)
+        if !cores.isEmpty { return cores.reduce(0, +) / Double(cores.count) }
         return readings.map(\.celsius).max()
     }
     var thermal: ProcessInfo.ThermalState = .nominal
@@ -84,6 +92,9 @@ struct ProcInfo: Identifiable {
 final class CPUCollector {
     private var prev: [[UInt32]] = []
 
+    /// The first sample only yields a baseline, so take it up front instead of showing 0% once.
+    init() { _ = sample() }
+
     func sample() -> CPUStats {
         var count: natural_t = 0
         var info: processor_info_array_t?
@@ -94,8 +105,9 @@ final class CPUCollector {
             vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: info)),
                           vm_size_t(infoCount) * vm_size_t(MemoryLayout<integer_t>.stride))
         }
-        var cur: [[UInt32]] = []
         let states = Int(CPU_STATE_MAX)
+        guard states > 0, Int(infoCount) >= Int(count) * states else { return CPUStats() }
+        var cur: [[UInt32]] = []
         for i in 0..<Int(count) {
             let b = i * states
             cur.append([UInt32(bitPattern: info[b + Int(CPU_STATE_USER)]),
@@ -144,7 +156,9 @@ enum MemCollector {
         }
         if r == KERN_SUCCESS {
             let page = UInt64(getpagesize())
-            let appPages = UInt64(stats.internal_page_count) &- UInt64(stats.purgeable_count)
+            let internalPages = UInt64(stats.internal_page_count)
+            let appPages = internalPages > UInt64(stats.purgeable_count)
+                ? internalPages - UInt64(stats.purgeable_count) : 0
             m.app = appPages * page
             m.wired = UInt64(stats.wire_count) * page
             m.compressed = UInt64(stats.compressor_page_count) * page
@@ -172,21 +186,25 @@ enum MemCollector {
 final class DiskCollector {
     private var last: (r: UInt64, w: UInt64, t: Date)?
 
+    init() { _ = sample() }
+
     func sample() -> DiskStats {
         var d = DiskStats()
         let url = URL(fileURLWithPath: "/")
         if let v = try? url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeNameKey]) {
-            d.total = UInt64(v.volumeTotalCapacity ?? 0)
-            d.free = UInt64(v.volumeAvailableCapacityForImportantUsage ?? 0)
+            d.total = UInt64(max(0, v.volumeTotalCapacity ?? 0))
+            // Available-for-important-usage includes purgeable space and may even exceed the size.
+            d.free = min(d.total, UInt64(max(0, v.volumeAvailableCapacityForImportantUsage ?? 0)))
             d.name = v.volumeName ?? d.name
         }
         let (r, w) = Self.ioBytes()
         let now = Date()
         if let l = last {
             let dt = now.timeIntervalSince(l.t)
-            if dt > 0 {
-                d.readRate = Double(r &- l.r) / dt
-                d.writeRate = Double(w &- l.w) / dt
+            // A driver that is re-attached after sleep restarts its counters; a decrease is not a rate.
+            if dt > 0, r >= l.r, w >= l.w {
+                d.readRate = Double(r - l.r) / dt
+                d.writeRate = Double(w - l.w) / dt
             }
         }
         last = (r, w, now)
@@ -218,18 +236,24 @@ final class NetCollector {
     private var last: (rx: UInt64, tx: UInt64, t: Date)?
     private var base: (rx: UInt64, tx: UInt64)?
 
+    init() { _ = sample() }
+
     func sample() -> NetStats {
         let (rx, tx) = Self.counters()
         let now = Date()
         var n = NetStats()
-        if base == nil { base = (rx, tx) }
-        n.totalDown = rx &- base!.rx
-        n.totalUp = tx &- base!.tx
+        if let b = base, rx >= b.rx, tx >= b.tx {
+            n.totalDown = rx - b.rx
+            n.totalUp = tx - b.tx
+        } else {
+            // Interfaces re-created after sleep restart their counters; count the session from now.
+            base = (rx, tx)
+        }
         if let l = last {
             let dt = now.timeIntervalSince(l.t)
-            if dt > 0 {
-                n.down = Double(rx &- l.rx) / dt
-                n.up = Double(tx &- l.tx) / dt
+            if dt > 0, rx >= l.rx, tx >= l.tx {
+                n.down = Double(rx - l.rx) / dt
+                n.up = Double(tx - l.tx) / dt
             }
         }
         last = (rx, tx, now)
@@ -243,12 +267,16 @@ final class NetCollector {
         var buf = [UInt8](repeating: 0, count: len)
         guard sysctl(&mib, 6, &buf, &len, nil, 0) == 0 else { return (0, 0) }
         var rx: UInt64 = 0, tx: UInt64 = 0
+        let dataLength = min(len, buf.count)
         buf.withUnsafeBytes { raw in
             var off = 0
-            while off + MemoryLayout<if_msghdr>.size <= len {
+            while off <= dataLength - MemoryLayout<if_msghdr>.size {
                 let hdr = raw.loadUnaligned(fromByteOffset: off, as: if_msghdr.self)
-                if hdr.ifm_msglen == 0 { break }
-                if Int32(hdr.ifm_type) == RTM_IFINFO2 {
+                let messageLength = Int(hdr.ifm_msglen)
+                let remaining = dataLength - off
+                guard messageLength >= MemoryLayout<if_msghdr>.size, messageLength <= remaining else { break }
+                if Int32(hdr.ifm_type) == RTM_IFINFO2,
+                   messageLength >= MemoryLayout<if_msghdr2>.size {
                     let m = raw.loadUnaligned(fromByteOffset: off, as: if_msghdr2.self)
                     var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
                     if if_indextoname(UInt32(m.ifm_index), &name) != nil,
@@ -258,7 +286,7 @@ final class NetCollector {
                         tx &+= m.ifm_data.ifi_obytes
                     }
                 }
-                off += Int(hdr.ifm_msglen)
+                off += messageLength
             }
         }
         return (rx, tx)
@@ -276,11 +304,12 @@ enum BatteryCollector {
             guard let d = IOPSGetPowerSourceDescription(snap, ps)?.takeUnretainedValue() as? [String: Any],
                   (d[kIOPSTypeKey] as? String) == kIOPSInternalBatteryType else { continue }
             b.present = true
-            b.percent = d[kIOPSCurrentCapacityKey] as? Int ?? 0
+            b.percent = min(100, max(0, d[kIOPSCurrentCapacityKey] as? Int ?? 0))
             b.charging = d[kIOPSIsChargingKey] as? Bool ?? false
             b.onAC = (d[kIOPSPowerSourceStateKey] as? String) == kIOPSACPowerValue
             let key = b.charging ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey
-            if let m = d[key] as? Int, m >= 0 { b.minutesRemaining = m }
+            // -1 (and the odd 0xFFFFFFFF sentinel) means "still estimating".
+            if let m = d[key] as? Int, m > 0, m <= 24 * 60 { b.minutesRemaining = m }
         }
         guard b.present else { return b }
         let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
@@ -289,15 +318,17 @@ enum BatteryCollector {
             var cf: Unmanaged<CFMutableDictionary>?
             if IORegistryEntryCreateCFProperties(svc, &cf, kCFAllocatorDefault, 0) == KERN_SUCCESS,
                let p = cf?.takeRetainedValue() as? [String: Any] {
-                b.cycles = (p["CycleCount"] as? NSNumber)?.intValue
-                if let t = (p["Temperature"] as? NSNumber)?.doubleValue { b.tempC = t / 100 }
+                if let cycles = (p["CycleCount"] as? NSNumber)?.intValue, cycles >= 0 { b.cycles = cycles }
+                if let t = (p["Temperature"] as? NSNumber)?.doubleValue,
+                   t.isFinite, t > 0, t < 15_000 { b.tempC = t / 100 }
                 let design = (p["DesignCapacity"] as? NSNumber)?.doubleValue ?? 0
                 let raw = (p["AppleRawMaxCapacity"] as? NSNumber)?.doubleValue
                     ?? (p["NominalChargeCapacity"] as? NSNumber)?.doubleValue ?? 0
-                if design > 0, raw > 0 { b.health = min(1, raw / design) }
-                if let v = (p["Voltage"] as? NSNumber)?.doubleValue,
-                   let a = (p["Amperage"] as? NSNumber)?.int64Value {
-                    b.watts = v * Double(a) / 1_000_000 // mV * mA -> W (signed: + charging)
+                if design.isFinite, raw.isFinite, design > 0, raw > 0 { b.health = min(1, raw / design) }
+                if let v = (p["Voltage"] as? NSNumber)?.doubleValue, v.isFinite, v > 0,
+                   let a = (p["Amperage"] as? NSNumber)?.int64Value, a != 0 {
+                    let watts = v * Double(a) / 1_000_000 // mV * mA -> W (signed: + charging)
+                    if watts.isFinite { b.watts = watts }
                 }
             }
         }
@@ -320,8 +351,11 @@ private func _hidCopyProperty(_ service: AnyObject, _ key: CFString) -> Unmanage
 @_silgen_name("IOHIDEventGetFloatValue")
 private func _hidEventFloat(_ event: AnyObject, _ field: Int32) -> Double
 
-final class SensorCollector {
+/// Reads the Apple temperature sensors through the private HID event system.
+/// A full scan costs tens of milliseconds, so call it off the main thread.
+final class SensorCollector: @unchecked Sendable {
     private let client: AnyObject?
+    private let lock = NSLock()
 
     init() {
         client = _hidClientCreate(kCFAllocatorDefault)?.takeRetainedValue()
@@ -332,6 +366,8 @@ final class SensorCollector {
     }
 
     func sample() -> SensorStats {
+        lock.lock()
+        defer { lock.unlock() }
         var s = SensorStats()
         s.thermal = ProcessInfo.processInfo.thermalState
         guard let c = client, let arr = _hidCopyServices(c)?.takeRetainedValue() as? [AnyObject] else { return s }
@@ -357,6 +393,10 @@ enum ProcCollector {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/ps")
         p.arguments = ["-Aceo", "pid=,pcpu=,rss=,comm="]
+        // ps follows the locale for the pcpu decimals; force "1.5" rather than "1,5".
+        var env = ProcessInfo.processInfo.environment
+        env["LC_ALL"] = "C"
+        p.environment = env
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
@@ -367,7 +407,8 @@ enum ProcCollector {
         var out: [ProcInfo] = []
         for line in text.split(separator: "\n") {
             let f = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
-            guard f.count == 4, let pid = Int(f[0]), let cpu = Double(f[1]), let rss = UInt64(f[2]) else { continue }
+            guard f.count == 4, let pid = Int(f[0]), let cpu = Double(f[1]), cpu.isFinite, cpu >= 0,
+                  let rss = UInt64(f[2]), rss <= UInt64.max / 1024 else { continue }
             out.append(ProcInfo(id: pid, name: String(f[3]), cpu: cpu, rssBytes: rss * 1024))
         }
         return out
@@ -397,14 +438,19 @@ enum GPUCollector {
             defer { IOObjectRelease(s); s = IOIteratorNext(it) }
             guard let perf = IORegistryEntryCreateCFProperty(s, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0)?
                 .takeRetainedValue() as? [String: Any] else { continue }
-            func num(_ k: String) -> Double? { (perf[k] as? NSNumber)?.doubleValue }
+            func num(_ k: String) -> Double? {
+                guard let value = (perf[k] as? NSNumber)?.doubleValue, value.isFinite else { return nil }
+                return value
+            }
             let u = num("Device Utilization %") ?? num("GPU Activity(%)")
             guard let u else { continue }
             g.available = true
-            g.util = u
-            g.renderer = num("Renderer Utilization %")
-            g.tiler = num("Tiler Utilization %")
-            if let m = num("In use system memory") { g.memUsed = UInt64(m) }
+            g.util = min(100, max(0, u))
+            g.renderer = num("Renderer Utilization %").map { min(100, max(0, $0)) }
+            g.tiler = num("Tiler Utilization %").map { min(100, max(0, $0)) }
+            if let m = num("In use system memory"), m >= 0, m < Double(UInt64.max) {
+                g.memUsed = UInt64(m)
+            }
             if let n = IORegistryEntryCreateCFProperty(s, "model" as CFString, kCFAllocatorDefault, 0)?
                 .takeRetainedValue() as? String {
                 g.name = n
@@ -436,7 +482,7 @@ enum FanCollector {
     private static func read(_ key: String) -> Double? {
         var ok: Int32 = 0
         let v = smc_read_number(key, &ok)
-        return ok == 1 ? v : nil
+        return ok == 1 && v.isFinite && v >= 0 ? v : nil
     }
     static let count: Int = Int(read("FNum") ?? 0)
     static func sample() -> [FanInfo] {

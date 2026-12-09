@@ -44,15 +44,19 @@ struct SettingsView: View {
 enum SettingsWindow {
     private static var window: NSWindow?
     static func show() {
-        if window == nil {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView()))
+        // A fresh view on every open, so the login-item switch shows the current status.
+        let content = NSHostingController(rootView: SettingsView())
+        if let w = window {
+            w.contentViewController = content
+        } else {
+            let w = NSWindow(contentViewController: content)
             w.title = "StatBar 设置"
             w.styleMask = [.titled, .closable]
             w.isReleasedWhenClosed = false
             w.center()
             window = w
         }
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
     }
 }

@@ -27,6 +27,7 @@ static int smc_open(void) {
 }
 
 static int smc_call(SMCKeyData *in, SMCKeyData *out) {
+    if (!conn) return 0;
     size_t osz = sizeof(SMCKeyData);
     memset(out, 0, sizeof(SMCKeyData));
     return IOConnectCallStructMethod(conn, 2, in, sizeof(SMCKeyData), out, &osz) == KERN_SUCCESS && out->result == 0;

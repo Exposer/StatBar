@@ -7,13 +7,15 @@ struct HistoryChart: View {
     var maxY: Double?
 
     var body: some View {
-        let top = maxY ?? max(values.max() ?? 1, 1)
+        let finiteIndices = values.indices.filter { values[$0].isFinite }
+        let finiteTop = max(values.filter(\.isFinite).max() ?? 1, 1)
+        let top = maxY.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? finiteTop
         Chart {
-            ForEach(Array(values.enumerated()), id: \.offset) { i, v in
-                AreaMark(x: .value("t", i), y: .value("v", v))
+            ForEach(finiteIndices, id: \.self) { i in
+                AreaMark(x: .value("t", i), y: .value("v", values[i]))
                     .foregroundStyle(color.opacity(0.25))
                     .interpolationMethod(.monotone)
-                LineMark(x: .value("t", i), y: .value("v", v))
+                LineMark(x: .value("t", i), y: .value("v", values[i]))
                     .foregroundStyle(color)
                     .interpolationMethod(.monotone)
             }
@@ -71,6 +73,7 @@ struct ProcList: View {
 struct ModuleDetailView: View {
     let module: Module
     var group: [Module] = []
+    var maxDetailHeight: CGFloat = 640
     @State private var selected: Module?
     @EnvironmentObject var m: Monitor
     private var current: Module { selected ?? module }
@@ -90,7 +93,11 @@ struct ModuleDetailView: View {
                     .buttonStyle(.borderless)
             }
             Divider()
-            content
+            ScrollView {
+                content
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: maxDetailHeight)
         }
         .padding(14)
         .frame(width: 300)
@@ -190,7 +197,7 @@ struct ModuleDetailView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(m.disk.name).font(.callout.weight(.medium))
             Bar(fraction: m.disk.usedFraction, color: m.disk.usedFraction > 0.9 ? .red : .blue)
-            Row(label: "已用", value: Fmt.fileBytes(m.disk.total &- m.disk.free))
+            Row(label: "已用", value: Fmt.fileBytes(m.disk.used))
             Row(label: "可用", value: Fmt.fileBytes(m.disk.free))
             Row(label: "总容量", value: Fmt.fileBytes(m.disk.total))
             SectionTitle(text: "读取 \(Fmt.rate(m.disk.readRate))")
@@ -235,11 +242,9 @@ struct ModuleDetailView: View {
             if m.sensors.readings.isEmpty {
                 Text("未读取到传感器数据").foregroundStyle(.secondary).font(.callout)
             } else {
-                ScrollView {
-                    VStack(spacing: 4) {
-                        ForEach(m.sensors.readings) { r in Row(label: r.name, value: Fmt.temp(r.celsius)) }
-                    }
-                }.frame(maxHeight: 260)
+                VStack(spacing: 4) {
+                    ForEach(m.sensors.readings) { r in Row(label: r.name, value: Fmt.temp(r.celsius)) }
+                }
             }
         }
     }
@@ -257,25 +262,31 @@ struct ModuleDetailView: View {
 
 struct ClockView: View {
     @State private var date = Date()
-    private let zones = ["Asia/Shanghai", "Asia/Tokyo", "Europe/London", "America/New_York", "America/Los_Angeles"]
+    private static let zones = ["Asia/Shanghai", "Asia/Tokyo", "Europe/London", "America/New_York", "America/Los_Angeles"]
+    /// DateFormatter creation is expensive, so keep one per zone instead of one per row per second.
+    private static let formatters: [String: DateFormatter] = {
+        var out: [String: DateFormatter] = [:]
+        for z in zones {
+            let f = DateFormatter()
+            f.timeZone = TimeZone(identifier: z)
+            f.dateFormat = "MM-dd HH:mm:ss"
+            out[z] = f
+        }
+        return out
+    }()
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             DatePicker("", selection: $date, displayedComponents: .date)
                 .datePickerStyle(.graphical).labelsHidden()
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 VStack(spacing: 4) {
-                    ForEach(zones, id: \.self) { z in
+                    ForEach(Self.zones, id: \.self) { z in
                         Row(label: z.split(separator: "/").last!.replacingOccurrences(of: "_", with: " "),
-                            value: format(ctx.date, z))
+                            value: Self.formatters[z]?.string(from: ctx.date) ?? "–")
                     }
                 }
             }
         }
-    }
-    private func format(_ d: Date, _ zone: String) -> String {
-        let f = DateFormatter()
-        f.timeZone = TimeZone(identifier: zone)
-        f.dateFormat = "MM-dd HH:mm:ss"
-        return f.string(from: d)
     }
 }

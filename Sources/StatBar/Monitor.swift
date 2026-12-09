@@ -76,7 +76,9 @@ final class Monitor: ObservableObject {
     @Published var diskWriteHistory: [Double] = []
 
     /// Module whose popover is currently open (enables the more expensive collectors).
-    var openModule: Module? { didSet { if openModule != nil { refreshProcs() } } }
+    var openModule: Module? {
+        didSet { if openModule == .cpu || openModule == .memory { refreshProcs() } }
+    }
     var onTick: (() -> Void)?
 
     private let cpuC = CPUCollector()
@@ -86,6 +88,7 @@ final class Monitor: ObservableObject {
     private var timer: Timer?
     private var tickCount = 0
     private var procBusy = false
+    private var sensorBusy = false
 
     var topCPU: [ProcInfo] { Array(procs.sorted { $0.cpu > $1.cpu }.prefix(5)) }
     var topMem: [ProcInfo] { Array(procs.sorted { $0.rssBytes > $1.rssBytes }.prefix(5)) }
@@ -129,10 +132,25 @@ final class Monitor: ObservableObject {
         }
         if need(.battery) { battery = BatteryCollector.sample() }
         if need(.sensors) || need(.gpu), tickCount % 2 == 0 || open == .sensors || sensors.readings.isEmpty {
-            sensors = sensorC.sample()
+            refreshSensors()
         }
-        if open == .cpu || open == .memory { refreshProcs() }
+        if open == .cpu || open == .memory, tickCount % 2 == 0 { refreshProcs() }
         onTick?()
+    }
+
+    /// Sampling the HID sensors costs tens of milliseconds, so it runs off the main thread.
+    private func refreshSensors() {
+        guard !sensorBusy else { return }
+        sensorBusy = true
+        let collector = sensorC
+        Task.detached(priority: .utility) {
+            let s = collector.sample()
+            await MainActor.run {
+                let m = Monitor.shared
+                m.sensors = s
+                m.sensorBusy = false
+            }
+        }
     }
 
     private func refreshProcs() {
