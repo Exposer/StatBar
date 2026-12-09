@@ -17,6 +17,7 @@ struct SettingsView: View {
     @AppStorage("combineCore") private var combineCore = true
     @AppStorage("networkInterface") private var networkInterface = "auto"
     @State private var availableNetworkInterfaces: [String] = []
+    @State private var moduleOrder = Prefs.moduleOrder
     @AppStorage("alertsEnabled") private var alertsEnabled = false
     @AppStorage("alertCPUThreshold") private var cpuThreshold = 90
     @AppStorage("alertBatteryThreshold") private var batteryThreshold = 20
@@ -26,7 +27,24 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("菜单栏模块") {
-                ForEach(Module.allCases) { ModuleToggle($0) }
+                Text("列表从上到下对应菜单栏从左到右，可用箭头调整。")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(moduleOrder) { module in
+                    HStack {
+                        ModuleToggle(module)
+                        Spacer(minLength: 6)
+                        Button { moveModule(module, by: -1) } label: { Image(systemName: "chevron.left") }
+                            .buttonStyle(.borderless)
+                            .disabled(moduleOrder.first == module)
+                            .help("在菜单栏中向左移动")
+                            .accessibilityLabel("向左移动 \(module.title)")
+                        Button { moveModule(module, by: 1) } label: { Image(systemName: "chevron.right") }
+                            .buttonStyle(.borderless)
+                            .disabled(moduleOrder.last == module)
+                            .help("在菜单栏中向右移动")
+                            .accessibilityLabel("向右移动 \(module.title)")
+                    }
+                }
             }
             Section("通用") {
                 Picker("刷新间隔", selection: $interval) {
@@ -78,6 +96,14 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 360, height: 700)
+    }
+
+    private func moveModule(_ module: Module, by offset: Int) {
+        guard let index = moduleOrder.firstIndex(of: module) else { return }
+        let destination = index + offset
+        guard moduleOrder.indices.contains(destination) else { return }
+        moduleOrder.swapAt(index, destination)
+        Prefs.setModuleOrder(moduleOrder)
     }
 }
 

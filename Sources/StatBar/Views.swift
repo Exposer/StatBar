@@ -169,6 +169,8 @@ struct ModuleDetailView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Row(label: "风扇 \(f.id + 1)", value: String(format: "%.0f RPM", f.rpm))
                         Bar(fraction: f.fraction, color: .teal)
+                        SectionTitle(text: "转速历史")
+                        HistoryChart(values: m.fanHistory[f.id] ?? [], color: .teal, maxY: f.max)
                         Row(label: "范围", value: String(format: "%.0f – %.0f RPM", f.min, f.max))
                     }
                 }
@@ -232,6 +234,9 @@ struct ModuleDetailView: View {
             } else {
                 Text("\(b.percent)%").font(.system(size: 28, weight: .semibold)).monospacedDigit()
                 Bar(fraction: Double(b.percent) / 100, color: b.percent <= 20 && !b.charging ? .red : .green)
+                SectionTitle(text: "电量历史")
+                HistoryChart(values: m.batteryHistory,
+                             color: b.percent <= 20 && !b.charging ? .red : .green, maxY: 100)
                 Row(label: "状态", value: b.charging ? "充电中" : b.onAC ? "已接通电源" : "使用电池")
                 if let t = b.minutesRemaining { Row(label: b.charging ? "充满还需" : "剩余时间", value: Fmt.minutes(t)) }
                 if let w = b.watts { Row(label: "功率", value: String(format: "%.1f W", abs(w))) }

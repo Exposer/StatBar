@@ -46,7 +46,8 @@ enum Prefs {
             "interval": 2.0, "fahrenheit": false, "showGraphs": true, "combineCore": true,
             "alertsEnabled": false, "alertCPUThreshold": 90,
             "alertBatteryThreshold": 20, "alertTemperatureThreshold": 90,
-            "networkInterface": "auto", "historyMinutes": 2
+            "networkInterface": "auto", "historyMinutes": 2,
+            "moduleOrder": Module.allCases.map(\.rawValue).joined(separator: ",")
         ]
         for m in Module.allCases { d[m.key] = m.defaultEnabled }
         UserDefaults.standard.register(defaults: d)
@@ -60,6 +61,17 @@ enum Prefs {
     static var alertCPUThreshold: Int { min(100, max(50, UserDefaults.standard.integer(forKey: "alertCPUThreshold"))) }
     static var alertBatteryThreshold: Int { min(50, max(5, UserDefaults.standard.integer(forKey: "alertBatteryThreshold"))) }
     static var alertTemperatureThreshold: Int { min(110, max(60, UserDefaults.standard.integer(forKey: "alertTemperatureThreshold"))) }
+    static var moduleOrder: [Module] {
+        let saved = (UserDefaults.standard.string(forKey: "moduleOrder") ?? "")
+            .split(separator: ",").compactMap { Module(rawValue: String($0)) }
+        var order: [Module] = []
+        for module in saved where !order.contains(module) { order.append(module) }
+        order.append(contentsOf: Module.allCases.filter { !order.contains($0) })
+        return order
+    }
+    static func setModuleOrder(_ modules: [Module]) {
+        UserDefaults.standard.set(modules.map(\.rawValue).joined(separator: ","), forKey: "moduleOrder")
+    }
 }
 
 struct HistorySample {
@@ -75,11 +87,13 @@ final class Monitor: ObservableObject {
     @Published var cpu = CPUStats()
     @Published var gpu = GPUStats()
     @Published var fans: [FanInfo] = []
+    @Published var fanHistory: [Int: [HistorySample]] = [:]
     @Published var gpuHistory: [HistorySample] = []
     @Published var mem = MemStats()
     @Published var disk = DiskStats()
     @Published var net = NetStats()
     @Published var battery = BatteryStats()
+    @Published var batteryHistory: [HistorySample] = []
     @Published var sensors = SensorStats()
     @Published var procs: [ProcInfo] = []
 
@@ -126,6 +140,23 @@ final class Monitor: ObservableObject {
         while let first = arr.first, first.time < cutoff { arr.removeFirst() }
     }
 
+    private func recordFanHistory(_ current: [FanInfo]) {
+        let now = Date()
+        let cutoff = now.addingTimeInterval(-Self.historyRetention)
+        var updated = fanHistory
+        for id in Array(updated.keys) {
+            guard var samples = updated[id] else { continue }
+            samples.removeAll { $0.time < cutoff }
+            updated[id] = samples
+        }
+        for fan in current {
+            var samples = updated[fan.id] ?? []
+            samples.append(HistorySample(time: now, value: fan.rpm))
+            updated[fan.id] = samples
+        }
+        fanHistory = updated
+    }
+
     private func tick() {
         tickCount += 1
         let enabled = Set(Module.allCases.filter(\.isEnabled))
@@ -142,7 +173,10 @@ final class Monitor: ObservableObject {
             gpu.tempC = sensors.gpu
             push(&gpuHistory, gpu.util)
         }
-        if need(.fans) { fans = FanCollector.sample() }
+        if need(.fans) {
+            fans = FanCollector.sample()
+            recordFanHistory(fans)
+        }
         if need(.memory) { mem = MemCollector.sample(); push(&memHistory, mem.usedFraction * 100) }
         if need(.disk) {
             disk = diskC.sample()
@@ -158,7 +192,14 @@ final class Monitor: ObservableObject {
             net = netC.sample(interface: selection)
             push(&downHistory, net.down); push(&upHistory, net.up)
         }
-        if need(.battery) { battery = BatteryCollector.sample() }
+        if need(.battery) {
+            battery = BatteryCollector.sample()
+            if battery.present {
+                push(&batteryHistory, Double(battery.percent))
+            } else {
+                batteryHistory.removeAll(keepingCapacity: true)
+            }
+        }
         if need(.sensors) || need(.gpu), tickCount % 2 == 0 || open == .sensors || sensors.readings.isEmpty {
             refreshSensors()
         }

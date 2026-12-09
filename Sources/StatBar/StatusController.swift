@@ -22,7 +22,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
     func group(for host: Module) -> [Module] { grouped[host] ?? [host] }
 
     func reconcile() {
-        let enabled = Module.allCases.filter(\.isEnabled)
+        let enabled = Prefs.moduleOrder.filter(\.isEnabled)
         let sig = enabled.map(\.rawValue).joined(separator: ",") + (Prefs.combineCore ? "|C" : "")
         guard sig != lastSignature else { return }
         lastSignature = sig
