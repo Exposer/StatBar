@@ -84,7 +84,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
                                  fraction: monitor.gpu.util / 100, color: .systemPurple)
                 default:
                     let c: NSColor = monitor.mem.pressure >= 4 ? .systemRed : monitor.mem.pressure >= 2 ? .systemOrange : .systemGreen
-                    return .init(label: "MEM", value: String(format: "%.0f%%", monitor.mem.usedFraction * 100),
+                    return .init(label: L10n.text("内存", "RAM"), value: String(format: "%.0f%%", monitor.mem.usedFraction * 100),
                                  fraction: monitor.mem.usedFraction, color: c)
                 }
             })
@@ -102,7 +102,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
                                          reservedText: "99999 RPM")
         case .memory:
             let c: NSColor = monitor.mem.pressure >= 4 ? .systemRed : monitor.mem.pressure >= 2 ? .systemOrange : .systemGreen
-            return MenuBarRenderer.image(symbol: nil, lines: ["MEM", String(format: "%.0f%%", monitor.mem.usedFraction * 100)],
+            return MenuBarRenderer.image(symbol: nil, lines: [L10n.text("内存", "RAM"), String(format: "%.0f%%", monitor.mem.usedFraction * 100)],
                                          graph: g(monitor.memHistory), color: c, reservedText: "100%")
         case .disk:
             return MenuBarRenderer.image(symbol: "internaldrive", lines: [Fmt.fileBytes(monitor.disk.free)],
@@ -121,6 +121,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
             return MenuBarRenderer.image(symbol: "thermometer.medium", lines: [t],
                                          reservedText: Prefs.fahrenheit ? "999°F" : "999°C")
         case .clock:
+            Self.clockFormatter.locale = L10n.locale
             return MenuBarRenderer.image(symbol: nil, lines: [Self.clockFormatter.string(from: Date())])
         }
     }
@@ -168,11 +169,11 @@ final class StatusController: NSObject, NSPopoverDelegate {
     private func showMenu(for m: Module) {
         guard let it = items[m] else { return }
         let menu = NSMenu()
-        let s = NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ",")
+        let s = NSMenuItem(title: L10n.text("设置…", "Settings…"), action: #selector(openSettings), keyEquivalent: ",")
         s.target = self
-        let a = NSMenuItem(title: "打开活动监视器", action: #selector(openActivityMonitor), keyEquivalent: "")
+        let a = NSMenuItem(title: L10n.text("打开活动监视器", "Open Activity Monitor"), action: #selector(openActivityMonitor), keyEquivalent: "")
         a.target = self
-        let q = NSMenuItem(title: "退出 StatBar", action: #selector(quit), keyEquivalent: "q")
+        let q = NSMenuItem(title: L10n.text("退出 StatBar", "Quit StatBar"), action: #selector(quit), keyEquivalent: "q")
         q.target = self
         [s, a, .separator(), q].forEach(menu.addItem)
         it.menu = menu

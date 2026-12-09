@@ -8,13 +8,13 @@ enum Module: String, CaseIterable, Identifiable {
         switch self {
         case .cpu: return "CPU"
         case .gpu: return "GPU"
-        case .memory: return "内存"
-        case .disk: return "磁盘"
-        case .network: return "网络"
-        case .battery: return "电池"
-        case .sensors: return "传感器"
-        case .fans: return "风扇"
-        case .clock: return "时钟"
+        case .memory: return L10n.text("内存", "Memory")
+        case .disk: return L10n.text("磁盘", "Disk")
+        case .network: return L10n.text("网络", "Network")
+        case .battery: return L10n.text("电池", "Battery")
+        case .sensors: return L10n.text("传感器", "Sensors")
+        case .fans: return L10n.text("风扇", "Fans")
+        case .clock: return L10n.text("时钟", "Clock")
         }
     }
     var symbol: String {
@@ -47,6 +47,7 @@ enum Prefs {
             "alertsEnabled": false, "alertCPUThreshold": 90, "alertCPUDuration": 30,
             "alertBatteryThreshold": 20, "alertTemperatureThreshold": 90,
             "networkInterface": "auto", "historyMinutes": 2, "diskVolumePath": "/",
+            "appLanguage": AppLanguage.chinese.rawValue,
             "moduleOrder": Module.allCases.map(\.rawValue).joined(separator: ",")
         ]
         for m in Module.allCases { d[m.key] = m.defaultEnabled }

@@ -51,7 +51,7 @@ struct NetInterfaceCounters {
 struct NetStats {
     var down = 0.0, up = 0.0
     var totalDown: UInt64 = 0, totalUp: UInt64 = 0
-    var interfaceName = "自动"
+    var interfaceName = L10n.text("自动", "Automatic")
 }
 
 struct BatteryStats {
@@ -289,7 +289,7 @@ final class NetCollector {
         }
 
         var stats = NetStats()
-        stats.interfaceName = selection == "auto" ? "自动（en*）" : Self.interfaceTitle(selection)
+        stats.interfaceName = selection == "auto" ? L10n.text("自动（en*）", "Automatic (en*)") : Self.interfaceTitle(selection)
         guard let counters else {
             activeSelection = selection
             base = nil
@@ -327,9 +327,9 @@ final class NetCollector {
 
     static func interfaceTitle(_ name: String) -> String {
         if name.hasPrefix("utun") || name.hasPrefix("ipsec") || name.hasPrefix("ppp") {
-            return "\(name)（VPN）"
+            return L10n.text("\(name)（VPN）", "\(name) (VPN)")
         }
-        if name.hasPrefix("en") { return "\(name)（Wi-Fi/以太网）" }
+        if name.hasPrefix("en") { return L10n.text("\(name)（Wi-Fi/以太网）", "\(name) (Wi-Fi/Ethernet)") }
         return name
     }
 

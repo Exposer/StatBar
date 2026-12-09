@@ -51,7 +51,13 @@ final class AlertManager {
             }
             if !cpuAlertSent, let since = cpuHighSince,
                now.timeIntervalSince(since) >= Double(Prefs.alertCPUDuration) {
-                notify(title: "CPU 持续高负载", body: "CPU 使用率已持续 \(Prefs.alertCPUDuration) 秒高于 \(Prefs.alertCPUThreshold)%（当前 \(Int(percent.rounded()))%）。")
+                notify(
+                    title: L10n.text("CPU 持续高负载", "Sustained High CPU Usage"),
+                    body: L10n.text(
+                        "CPU 使用率已持续 \(Prefs.alertCPUDuration) 秒高于 \(Prefs.alertCPUThreshold)%（当前 \(Int(percent.rounded()))%）。",
+                        "CPU usage has remained above \(Prefs.alertCPUThreshold)% for \(Prefs.alertCPUDuration) seconds (currently \(Int(percent.rounded()))%)."
+                    )
+                )
                 cpuAlertSent = true
             }
         } else if percent < threshold - 5 {
@@ -63,9 +69,11 @@ final class AlertManager {
 
     private func evaluateMemoryPressure(_ pressure: Int) {
         if pressure >= 4, previousMemoryPressure < 4 {
-            notify(title: "内存压力严重", body: "macOS 报告内存压力处于严重状态。")
+            notify(title: L10n.text("内存压力严重", "Critical Memory Pressure"),
+                   body: L10n.text("macOS 报告内存压力处于严重状态。", "macOS reports that memory pressure is critical."))
         } else if pressure >= 2, previousMemoryPressure < 2 {
-            notify(title: "内存压力升高", body: "macOS 报告内存压力处于警告状态。")
+            notify(title: L10n.text("内存压力升高", "Memory Pressure Elevated"),
+                   body: L10n.text("macOS 报告内存压力处于警告状态。", "macOS reports that memory pressure is elevated."))
         }
         previousMemoryPressure = pressure
     }
@@ -77,7 +85,8 @@ final class AlertManager {
         }
         if !battery.charging, !battery.onAC,
            battery.percent <= Prefs.alertBatteryThreshold, !lowBatteryAlertSent {
-            notify(title: "电量偏低", body: "电池剩余 \(battery.percent)%，请连接电源。")
+            notify(title: L10n.text("电量偏低", "Low Battery"),
+                   body: L10n.text("电池剩余 \(battery.percent)%，请连接电源。", "Battery is at \(battery.percent)%. Connect to power."))
             lowBatteryAlertSent = true
         }
         if battery.percent > Prefs.alertBatteryThreshold + 5 {
@@ -89,7 +98,9 @@ final class AlertManager {
         guard let temperature, temperature.isFinite else { return }
         let threshold = Double(Prefs.alertTemperatureThreshold)
         if temperature >= threshold, !highTemperatureAlertSent {
-            notify(title: "CPU 温度偏高", body: "CPU 温度达到 \(Int(temperature.rounded()))°C（阈值 \(Prefs.alertTemperatureThreshold)°C）。")
+            notify(title: L10n.text("CPU 温度偏高", "High CPU Temperature"),
+                   body: L10n.text("CPU 温度达到 \(Int(temperature.rounded()))°C（阈值 \(Prefs.alertTemperatureThreshold)°C）。",
+                                  "CPU temperature is \(Int(temperature.rounded()))°C (threshold: \(Prefs.alertTemperatureThreshold)°C)."))
             highTemperatureAlertSent = true
         } else if temperature < threshold - 3 {
             highTemperatureAlertSent = false
@@ -100,8 +111,12 @@ final class AlertManager {
         switch state {
         case .serious, .critical:
             if !highThermalStateAlertSent {
-                let level = state == .critical ? "危急" : "严重"
-                notify(title: "系统热状态 \(level)", body: "macOS 报告系统热状态为\(level)，可能会降低性能。")
+                let level = state == .critical ? L10n.text("危急", "Critical") : L10n.text("严重", "Serious")
+                notify(
+                    title: L10n.text("系统热状态 \(level)", "System Thermal State: \(level)"),
+                    body: L10n.text("macOS 报告系统热状态为\(level)，可能会降低性能。",
+                                    "macOS reports a \(level.lowercased()) thermal state; performance may be reduced.")
+                )
                 highThermalStateAlertSent = true
             }
         case .nominal, .fair:

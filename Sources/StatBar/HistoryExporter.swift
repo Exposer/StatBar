@@ -25,7 +25,7 @@ enum HistoryExporter {
                 try csv(for: monitor).write(to: url, atomically: true, encoding: .utf8)
             } catch {
                 let alert = NSAlert()
-                alert.messageText = "无法导出历史数据"
+                alert.messageText = L10n.text("无法导出历史数据", "Failed to Export History")
                 alert.informativeText = error.localizedDescription
                 alert.runModal()
             }
