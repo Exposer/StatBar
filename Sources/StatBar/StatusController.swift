@@ -161,6 +161,9 @@ final class StatusController: NSObject, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
+        // A stale popover's close callback can arrive after a new popover has opened;
+        // only clear state when the closing popover is the current one.
+        guard (notification.object as? NSPopover) === popover else { return }
         popover = nil
         shownModule = nil
         monitor.openModule = nil

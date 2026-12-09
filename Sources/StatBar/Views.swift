@@ -11,7 +11,7 @@ struct HistoryChart: View {
         let minutes = min(15, max(1, historyMinutes))
         let now = Date()
         let start = now.addingTimeInterval(TimeInterval(-minutes * 60))
-        let visible = values.filter { $0.time >= start && $0.value.isFinite }
+        let visible = Self.downsampled(values.filter { $0.time >= start && $0.value.isFinite })
         let finiteTop = max(visible.map(\.value).max() ?? 1, 1)
         let top = maxY.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? finiteTop
         Chart {
@@ -31,6 +31,33 @@ struct HistoryChart: View {
         .chartYScale(domain: 0...top)
         .frame(height: 60)
     }
+
+    /// Cap the number of chart marks (15 minutes at a 1-second interval is 900 samples × 2 marks).
+    /// Each bucket keeps its min and max, emitted in time order, so spikes survive downsampling.
+    private static func downsampled(_ samples: [HistorySample]) -> [HistorySample] {
+        let limit = 240
+        guard samples.count > limit else { return samples }
+        let perBucket = (samples.count + limit / 2 - 1) / (limit / 2)
+        var out: [HistorySample] = []
+        out.reserveCapacity(limit + 1)
+        var start = 0
+        while start < samples.count {
+            let slice = samples[start..<min(start + perBucket, samples.count)]
+            if let lo = slice.min(by: { $0.value < $1.value }),
+               let hi = slice.max(by: { $0.value < $1.value }) {
+                if lo.time == hi.time {
+                    out.append(lo)
+                } else if lo.time < hi.time {
+                    out.append(lo); out.append(hi)
+                } else {
+                    out.append(hi); out.append(lo)
+                }
+            }
+            start += perBucket
+        }
+        if let last = samples.last, out.last?.time != last.time { out.append(last) }
+        return out
+    }
 }
 
 struct Row: View {
@@ -46,11 +73,12 @@ struct Row: View {
 struct Bar: View {
     let fraction: Double
     var color: Color = .blue
+    private var clamped: Double { fraction.isFinite ? min(1, max(0, fraction)) : 0 }
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
                 Capsule().fill(.quaternary)
-                Capsule().fill(color).frame(width: g.size.width * min(1, max(0, fraction)))
+                Capsule().fill(color).frame(width: g.size.width * clamped)
             }
         }
         .frame(height: 6)
@@ -292,7 +320,7 @@ struct ModuleDetailView: View {
                              color: b.percent <= 20 && !b.charging ? .red : .green, maxY: 100)
                 Row(label: "状态", value: b.charging ? L10n.text("充电中", "Charging") : b.onAC ? L10n.text("已接通电源", "On AC Power") : L10n.text("使用电池", "On Battery"))
                 if let t = b.minutesRemaining { Row(label: b.charging ? "充满还需" : "剩余时间", value: Fmt.minutes(t)) }
-                if let w = b.watts { Row(label: "功率", value: String(format: "%.1f W", abs(w))) }
+                if let w = b.watts { Row(label: "功率", value: String(format: "%.1f W", w)) }
                 if let h = b.health { Row(label: "健康度", value: String(format: "%.0f%%", h * 100)) }
                 if let c = b.cycles { Row(label: "循环次数", value: "\(c)") }
                 if let t = b.tempC { Row(label: "电池温度", value: Fmt.temp(t)) }
@@ -362,7 +390,7 @@ struct ClockView: View {
         case "Europe/London": return L10n.text("伦敦", "London")
         case "America/New_York": return L10n.text("纽约", "New York")
         case "America/Los_Angeles": return L10n.text("洛杉矶", "Los Angeles")
-        default: return zone.split(separator: "/").last!.replacingOccurrences(of: "_", with: " ")
+        default: return (zone.split(separator: "/").last.map(String.init) ?? zone).replacingOccurrences(of: "_", with: " ")
         }
     }
 }

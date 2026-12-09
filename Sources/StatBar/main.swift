@@ -4,10 +4,11 @@ import ServiceManagement
 // CLI helpers: StatBar --login-status | --enable-login | --disable-login
 let loginFlags = ["--login-status", "--enable-login", "--disable-login"]
 if let flag = CommandLine.arguments.dropFirst().first, loginFlags.contains(flag) {
+    var failed = false
     do {
         if flag == "--enable-login" { try SMAppService.mainApp.register() }
         if flag == "--disable-login" { try SMAppService.mainApp.unregister() }
-    } catch { print("error: \(error.localizedDescription)") }
+    } catch { failed = true; print("error: \(error.localizedDescription)") }
     switch SMAppService.mainApp.status {
     case .enabled: print("enabled")
     case .requiresApproval: print("requiresApproval")
@@ -15,7 +16,7 @@ if let flag = CommandLine.arguments.dropFirst().first, loginFlags.contains(flag)
     case .notFound: print("notFound")
     @unknown default: print("unknown")
     }
-    exit(0)
+    exit(failed ? 1 : 0)
 }
 
 @MainActor

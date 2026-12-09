@@ -1,5 +1,6 @@
 #include "smc.h"
 #include <IOKit/IOKitLib.h>
+#include <pthread.h>
 #include <string.h>
 
 typedef struct { char major, minor, build, reserved; uint16_t release; } SMCVers;
@@ -11,6 +12,8 @@ typedef struct {
 } SMCKeyData;
 
 static io_connect_t conn = 0;
+// The shared connection and the in/out key-data exchange must not interleave across threads.
+static pthread_mutex_t conn_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static uint32_t str2key(const char *s) {
     return ((uint32_t)(uint8_t)s[0] << 24) | ((uint32_t)(uint8_t)s[1] << 16) |
@@ -33,7 +36,7 @@ static int smc_call(SMCKeyData *in, SMCKeyData *out) {
     return IOConnectCallStructMethod(conn, 2, in, sizeof(SMCKeyData), out, &osz) == KERN_SUCCESS && out->result == 0;
 }
 
-double smc_read_number(const char *key, int *ok) {
+static double smc_read_number_locked(const char *key, int *ok) {
     *ok = 0;
     if (!smc_open()) return 0;
     SMCKeyData in, out;
@@ -49,10 +52,21 @@ double smc_read_number(const char *key, int *ok) {
     if (!smc_call(&in, &out)) return 0;
     *ok = 1;
     if (type == 0x666c7420 && size == 4) { float f; memcpy(&f, out.bytes, 4); return f; } // 'flt '
-    if (type == 0x75693820) return out.bytes[0];                                           // 'ui8 '
-    if (type == 0x75693136) return (out.bytes[0] << 8) | out.bytes[1];                      // 'ui16'
-    if (type == 0x75693332) return ((uint32_t)out.bytes[0] << 24) | (out.bytes[1] << 16) | (out.bytes[2] << 8) | out.bytes[3]; // 'ui32'
-    if (type == 0x73703738) return (int16_t)((out.bytes[0] << 8) | out.bytes[1]) / 256.0;   // 'sp78'
+    if (type == 0x75693820 && size >= 1) return out.bytes[0];                             // 'ui8 '
+    if (type == 0x75693136 && size >= 2) return (out.bytes[0] << 8) | out.bytes[1];      // 'ui16'
+    if (type == 0x75693332 && size >= 4) return ((uint32_t)out.bytes[0] << 24) | (out.bytes[1] << 16) | (out.bytes[2] << 8) | out.bytes[3]; // 'ui32'
+    if (type == 0x73703738 && size >= 2) return (int16_t)((out.bytes[0] << 8) | out.bytes[1]) / 256.0;   // 'sp78'
     *ok = 0;
     return 0;
+}
+
+double smc_read_number(const char *key, int *ok) {
+    if (!ok) return 0;
+    *ok = 0;
+    // SMC keys are exactly four characters; anything else would be silently truncated by str2key.
+    if (!key || strlen(key) != 4) return 0;
+    pthread_mutex_lock(&conn_lock);
+    double value = smc_read_number_locked(key, ok);
+    pthread_mutex_unlock(&conn_lock);
+    return value;
 }

@@ -11,17 +11,25 @@ final class AlertManager {
     private var cpuAlertSent = false
     private var lowBatteryAlertSent = false
     private var highTemperatureAlertSent = false
-    private var highThermalStateAlertSent = false
+    /// Highest thermal-state level already notified: 0 none, 1 serious, 2 critical.
+    private var notifiedThermalLevel = 0
     private var previousMemoryPressure = 1
 
     func requestAuthorization() {
-        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard !granted else { return }
+            // Denied: turn the preference off so the settings toggle matches reality.
+            Task { @MainActor in UserDefaults.standard.set(false, forKey: "alertsEnabled") }
+        }
     }
 
     func evaluate(cpuPercent: Double, memoryPressure: Int, battery: BatteryStats,
                   cpuTemperature: Double?, thermalState: ProcessInfo.ThermalState, now: Date = Date()) {
         guard Prefs.alertsEnabled else {
             reset()
+            // Track the pressure baseline while disabled, so enabling alerts while pressure is
+            // already critical does not fire a spurious "just became critical" notification.
+            previousMemoryPressure = memoryPressure
             return
         }
 
@@ -108,22 +116,25 @@ final class AlertManager {
     }
 
     private func evaluateThermalState(_ state: ProcessInfo.ThermalState) {
+        // Notify again when the state escalates serious -> critical, not just on first entry.
+        let level: Int
         switch state {
-        case .serious, .critical:
-            if !highThermalStateAlertSent {
-                let level = state == .critical ? L10n.text("危急", "Critical") : L10n.text("严重", "Serious")
-                notify(
-                    title: L10n.text("系统热状态 \(level)", "System Thermal State: \(level)"),
-                    body: L10n.text("macOS 报告系统热状态为\(level)，可能会降低性能。",
-                                    "macOS reports a \(level.lowercased()) thermal state; performance may be reduced.")
-                )
-                highThermalStateAlertSent = true
-            }
-        case .nominal, .fair:
-            highThermalStateAlertSent = false
-        @unknown default:
-            break
+        case .serious: level = 1
+        case .critical: level = 2
+        case .nominal, .fair: level = 0
+        @unknown default: return
         }
+        guard level > notifiedThermalLevel else {
+            if level == 0 { notifiedThermalLevel = 0 }
+            return
+        }
+        notifiedThermalLevel = level
+        let name = level == 2 ? L10n.text("危急", "Critical") : L10n.text("严重", "Serious")
+        notify(
+            title: L10n.text("系统热状态 \(name)", "System Thermal State: \(name)"),
+            body: L10n.text("macOS 报告系统热状态为\(name)，可能会降低性能。",
+                            "macOS reports a \(name.lowercased()) thermal state; performance may be reduced.")
+        )
     }
 
     private func notify(title: String, body: String) {
@@ -145,7 +156,6 @@ final class AlertManager {
         cpuAlertSent = false
         lowBatteryAlertSent = false
         highTemperatureAlertSent = false
-        highThermalStateAlertSent = false
-        previousMemoryPressure = 1
+        notifiedThermalLevel = 0
     }
 }

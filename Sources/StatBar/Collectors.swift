@@ -147,8 +147,7 @@ final class CPUCollector {
             s.total = s.user + s.system
         }
         var l = [Double](repeating: 0, count: 3)
-        getloadavg(&l, 3)
-        s.load = l
+        if getloadavg(&l, 3) == 3 { s.load = l }
         return s
     }
 }
@@ -452,8 +451,9 @@ final class SensorCollector: @unchecked Sendable {
                   let ev = _hidCopyEvent(svc, 15, 0, 0)?.takeRetainedValue() else { continue }
             let t = _hidEventFloat(ev, 15 << 16)
             guard t > 0, t < 150 else { continue }
-            counts[name, default: 0] += 1
-            let label = counts[name]! > 1 ? "\(name) \(counts[name]!)" : name
+            let n = counts[name, default: 0] + 1
+            counts[name] = n
+            let label = n > 1 ? "\(name) \(n)" : name
             s.readings.append(SensorReading(name: label, celsius: t))
         }
         s.readings.sort { $0.name < $1.name }
@@ -510,15 +510,27 @@ enum GPUCollector {
         defer { IOObjectRelease(it) }
         var s = IOIteratorNext(it)
         while s != 0 {
-            defer { IOObjectRelease(s); s = IOIteratorNext(it) }
-            guard let perf = IORegistryEntryCreateCFProperty(s, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0)?
-                .takeRetainedValue() as? [String: Any] else { continue }
+            let perf = IORegistryEntryCreateCFProperty(s, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? [String: Any]
+            let model = IORegistryEntryCreateCFProperty(s, "model" as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? String
+            var parentModel: String?
+            if model == nil {
+                var parent: io_registry_entry_t = 0
+                if IORegistryEntryGetParentEntry(s, kIOServicePlane, &parent) == KERN_SUCCESS {
+                    parentModel = IORegistryEntryCreateCFProperty(parent, "model" as CFString, kCFAllocatorDefault, 0)?
+                        .takeRetainedValue() as? String
+                    IOObjectRelease(parent)
+                }
+            }
+            IOObjectRelease(s)
+            s = IOIteratorNext(it)
+            guard let perf else { continue }
             func num(_ k: String) -> Double? {
                 guard let value = (perf[k] as? NSNumber)?.doubleValue, value.isFinite else { return nil }
                 return value
             }
-            let u = num("Device Utilization %") ?? num("GPU Activity(%)")
-            guard let u else { continue }
+            guard let u = num("Device Utilization %") ?? num("GPU Activity(%)") else { continue }
             g.available = true
             g.util = min(100, max(0, u))
             g.renderer = num("Renderer Utilization %").map { min(100, max(0, $0)) }
@@ -526,16 +538,11 @@ enum GPUCollector {
             if let m = num("In use system memory"), m >= 0, m < Double(UInt64.max) {
                 g.memUsed = UInt64(m)
             }
-            if let n = IORegistryEntryCreateCFProperty(s, "model" as CFString, kCFAllocatorDefault, 0)?
-                .takeRetainedValue() as? String {
-                g.name = n
-            } else {
-                var parent: io_registry_entry_t = 0
-                if IORegistryEntryGetParentEntry(s, kIOServicePlane, &parent) == KERN_SUCCESS {
-                    if let n = IORegistryEntryCreateCFProperty(parent, "model" as CFString, kCFAllocatorDefault, 0)?
-                        .takeRetainedValue() as? String { g.name = n }
-                    IOObjectRelease(parent)
-                }
+            if let model { g.name = model } else if let parentModel { g.name = parentModel }
+            // Release every remaining iterator entry before stopping at the first usable GPU.
+            while s != 0 {
+                IOObjectRelease(s)
+                s = IOIteratorNext(it)
             }
             break
         }

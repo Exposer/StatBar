@@ -98,7 +98,15 @@ final class Monitor: ObservableObject {
     @Published var battery = BatteryStats()
     @Published var batteryHistory: [HistorySample] = []
     @Published var sensors = SensorStats()
-    @Published var procs: [ProcInfo] = []
+    @Published var procs: [ProcInfo] = [] {
+        // Sort once per fresh sample instead of on every SwiftUI body evaluation.
+        didSet {
+            topCPU = Array(procs.sorted { $0.cpu > $1.cpu }.prefix(5))
+            topMem = Array(procs.sorted { $0.rssBytes > $1.rssBytes }.prefix(5))
+        }
+    }
+    @Published private(set) var topCPU: [ProcInfo] = []
+    @Published private(set) var topMem: [ProcInfo] = []
 
     @Published var cpuHistory: [HistorySample] = []
     @Published var cpuCoreHistory: [[HistorySample]] = []
@@ -125,8 +133,6 @@ final class Monitor: ObservableObject {
     private var procBusy = false
     private var sensorBusy = false
 
-    var topCPU: [ProcInfo] { Array(procs.sorted { $0.cpu > $1.cpu }.prefix(5)) }
-    var topMem: [ProcInfo] { Array(procs.sorted { $0.rssBytes > $1.rssBytes }.prefix(5)) }
 
     func start() {
         timer?.invalidate()
@@ -138,21 +144,25 @@ final class Monitor: ObservableObject {
         timer = t
     }
 
-    private func push(_ arr: inout [HistorySample], _ value: Double) {
-        let now = Date()
+    /// One timestamp per tick, so all metrics sampled in the tick share it (and CSV rows merge cleanly).
+    private func push(_ arr: inout [HistorySample], _ value: Double, at now: Date) {
         arr.append(HistorySample(time: now, value: value))
         let cutoff = now.addingTimeInterval(-Self.historyRetention)
-        while let first = arr.first, first.time < cutoff { arr.removeFirst() }
+        // Batch-trim in a single pass; removing samples one by one shifts the whole array each time.
+        if let idx = arr.firstIndex(where: { $0.time >= cutoff }) {
+            if idx > 0 { arr.removeFirst(idx) }
+        } else {
+            arr.removeAll(keepingCapacity: true)
+        }
     }
 
-    private func recordFanHistory(_ current: [FanInfo]) {
-        let now = Date()
+    private func recordFanHistory(_ current: [FanInfo], at now: Date) {
         let cutoff = now.addingTimeInterval(-Self.historyRetention)
         var updated = fanHistory
         for id in Array(updated.keys) {
             guard var samples = updated[id] else { continue }
             samples.removeAll { $0.time < cutoff }
-            updated[id] = samples
+            if samples.isEmpty { updated.removeValue(forKey: id) } else { updated[id] = samples }
         }
         for fan in current {
             var samples = updated[fan.id] ?? []
@@ -162,9 +172,8 @@ final class Monitor: ObservableObject {
         fanHistory = updated
     }
 
-    private func recordCoreHistory(_ values: [Double]) {
+    private func recordCoreHistory(_ values: [Double], at now: Date) {
         guard !values.isEmpty else { return }
-        let now = Date()
         let cutoff = now.addingTimeInterval(-Self.historyRetention)
         var histories = cpuCoreHistory.count == values.count
             ? cpuCoreHistory : Array(repeating: [], count: values.count)
@@ -179,6 +188,7 @@ final class Monitor: ObservableObject {
 
     private func tick() {
         tickCount += 1
+        let now = Date()
         let enabled = Set(Module.allCases.filter(\.isEnabled))
         let open = openModule
         let alertsEnabled = Prefs.alertsEnabled
@@ -189,26 +199,26 @@ final class Monitor: ObservableObject {
 
         if need(.cpu) {
             cpu = cpuC.sample()
-            push(&cpuHistory, cpu.total)
-            recordCoreHistory(cpu.perCore)
+            push(&cpuHistory, cpu.total, at: now)
+            recordCoreHistory(cpu.perCore, at: now)
         }
         if need(.gpu) {
             gpu = GPUCollector.sample()
             gpu.tempC = sensors.gpu
-            push(&gpuHistory, gpu.util)
+            push(&gpuHistory, gpu.util, at: now)
         }
         if need(.fans) {
             fans = FanCollector.sample()
-            recordFanHistory(fans)
+            recordFanHistory(fans, at: now)
         }
         if need(.memory) {
             mem = MemCollector.sample()
-            push(&memHistory, mem.usedFraction * 100)
-            push(&memoryPressureHistory, Double(mem.pressure))
+            push(&memHistory, mem.usedFraction * 100, at: now)
+            push(&memoryPressureHistory, Double(mem.pressure), at: now)
         }
         if need(.disk) {
             disk = diskC.sample(volumePath: Prefs.diskVolumePath)
-            push(&diskReadHistory, disk.readRate); push(&diskWriteHistory, disk.writeRate)
+            push(&diskReadHistory, disk.readRate, at: now); push(&diskWriteHistory, disk.writeRate, at: now)
         }
         if need(.network) {
             let selection = Prefs.networkInterface
@@ -218,17 +228,19 @@ final class Monitor: ObservableObject {
                 upHistory.removeAll(keepingCapacity: true)
             }
             net = netC.sample(interface: selection)
-            push(&downHistory, net.down); push(&upHistory, net.up)
+            push(&downHistory, net.down, at: now); push(&upHistory, net.up, at: now)
         }
         if need(.battery) {
             battery = BatteryCollector.sample()
             if battery.present {
-                push(&batteryHistory, Double(battery.percent))
+                push(&batteryHistory, Double(battery.percent), at: now)
             } else {
                 batteryHistory.removeAll(keepingCapacity: true)
             }
         }
-        if need(.sensors) || need(.gpu), tickCount % 2 == 0 || open == .sensors || sensors.readings.isEmpty {
+        // Not "while readings are empty": on a machine without HID thermal sensors that would
+        // rescan on every tick forever. One immediate scan at startup is enough.
+        if need(.sensors) || need(.gpu), tickCount % 2 == 0 || open == .sensors || tickCount == 1 {
             refreshSensors()
         }
         if open == .cpu || open == .memory, tickCount % 2 == 0 { refreshProcs() }
@@ -243,12 +255,12 @@ final class Monitor: ObservableObject {
         guard !sensorBusy else { return }
         sensorBusy = true
         let collector = sensorC
-        Task.detached(priority: .utility) {
+        Task.detached(priority: .utility) { [weak self] in
             let s = collector.sample()
-            await MainActor.run {
-                let m = Monitor.shared
-                m.sensors = s
-                m.sensorBusy = false
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                sensors = s
+                sensorBusy = false
             }
         }
     }
@@ -256,11 +268,12 @@ final class Monitor: ObservableObject {
     private func refreshProcs() {
         guard !procBusy else { return }
         procBusy = true
-        Task.detached(priority: .utility) {
+        Task.detached(priority: .utility) { [weak self] in
             let p = ProcCollector.sample()
-            await MainActor.run {
-                Monitor.shared.procs = p
-                Monitor.shared.procBusy = false
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                procs = p
+                procBusy = false
             }
         }
     }

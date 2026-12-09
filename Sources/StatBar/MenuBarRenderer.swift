@@ -70,7 +70,8 @@ enum MenuBarRenderer {
         let samples = Array(graph.suffix(max(1, Int(inner.width))))
         color.setFill()
         for (i, v) in samples.enumerated() {
-            let frac = min(1, max(0, v / max(graphMax, 0.0001)))
+            let raw = graphMax > 0 ? v / graphMax : 0
+            let frac = raw.isFinite ? min(1, max(0, raw)) : 0
             let h = max(frac * inner.height, v > 0 ? 1 : 0)
             NSRect(x: inner.maxX - CGFloat(samples.count - i), y: inner.minY, width: 1, height: h).fill()
         }
@@ -83,21 +84,22 @@ enum MenuBarRenderer {
         var color: NSColor
     }
 
+    private static let percentWidth = ("100%" as NSString).size(withAttributes: [.font: valueFont]).width
+
     /// Compact multi-column item: small label on top, value below, thin usage bar underneath.
     static func columns(_ cols: [Column]) -> NSImage {
-        let percentWidth = ("100%" as NSString).size(withAttributes: [.font: valueFont]).width
         let widths = cols.map { c in
             max((c.label as NSString).size(withAttributes: [.font: labelFont]).width,
                 max((c.value as NSString).size(withAttributes: [.font: valueFont]).width, percentWidth))
         }
         let total = widths.reduce(0, +) + columnGap * CGFloat(max(0, cols.count - 1)) + pad * 2
         let img = NSImage(size: NSSize(width: ceil(total), height: height), flipped: false) { _ in
+            let la: [NSAttributedString.Key: Any] = [.font: labelFont,
+                .foregroundColor: NSColor.labelColor.withAlphaComponent(0.65)]
+            let va: [NSAttributedString.Key: Any] = [.font: valueFont, .foregroundColor: NSColor.labelColor]
             var x = pad
             for (i, c) in cols.enumerated() {
                 let w = widths[i]
-                let la: [NSAttributedString.Key: Any] = [.font: labelFont,
-                    .foregroundColor: NSColor.labelColor.withAlphaComponent(0.65)]
-                let va: [NSAttributedString.Key: Any] = [.font: valueFont, .foregroundColor: NSColor.labelColor]
                 let ls = (c.label as NSString).size(withAttributes: la)
                 let vs = (c.value as NSString).size(withAttributes: va)
                 (c.label as NSString).draw(at: NSPoint(x: x + (w - ls.width) / 2, y: 14.5), withAttributes: la)
@@ -106,7 +108,7 @@ enum MenuBarRenderer {
                 NSColor.labelColor.withAlphaComponent(0.2).setFill()
                 NSBezierPath(roundedRect: track, xRadius: 1, yRadius: 1).fill()
                 c.color.setFill()
-                let f = min(1, max(0, c.fraction))
+                let f = c.fraction.isFinite ? min(1, max(0, c.fraction)) : 0
                 if f > 0 {
                     NSBezierPath(roundedRect: NSRect(x: x, y: 1, width: max(2, w * f), height: 2),
                                  xRadius: 1, yRadius: 1).fill()
