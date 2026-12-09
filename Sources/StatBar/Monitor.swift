@@ -44,7 +44,7 @@ enum Prefs {
     static func register() {
         var d: [String: Any] = [
             "interval": 2.0, "fahrenheit": false, "showGraphs": true, "combineCore": true,
-            "alertsEnabled": false, "alertCPUThreshold": 90,
+            "alertsEnabled": false, "alertCPUThreshold": 90, "alertCPUDuration": 30,
             "alertBatteryThreshold": 20, "alertTemperatureThreshold": 90,
             "networkInterface": "auto", "historyMinutes": 2, "diskVolumePath": "/",
             "moduleOrder": Module.allCases.map(\.rawValue).joined(separator: ",")
@@ -60,6 +60,7 @@ enum Prefs {
     static var diskVolumePath: String { UserDefaults.standard.string(forKey: "diskVolumePath") ?? "/" }
     static var alertsEnabled: Bool { UserDefaults.standard.bool(forKey: "alertsEnabled") }
     static var alertCPUThreshold: Int { min(100, max(50, UserDefaults.standard.integer(forKey: "alertCPUThreshold"))) }
+    static var alertCPUDuration: Int { min(120, max(10, UserDefaults.standard.integer(forKey: "alertCPUDuration"))) }
     static var alertBatteryThreshold: Int { min(50, max(5, UserDefaults.standard.integer(forKey: "alertBatteryThreshold"))) }
     static var alertTemperatureThreshold: Int { min(110, max(60, UserDefaults.standard.integer(forKey: "alertTemperatureThreshold"))) }
     static var moduleOrder: [Module] {
@@ -231,7 +232,8 @@ final class Monitor: ObservableObject {
         }
         if open == .cpu || open == .memory, tickCount % 2 == 0 { refreshProcs() }
         AlertManager.shared.evaluate(cpuPercent: cpu.total, memoryPressure: mem.pressure,
-                                     battery: battery, cpuTemperature: sensors.cpu)
+                                     battery: battery, cpuTemperature: sensors.cpu,
+                                     thermalState: sensors.thermal)
         onTick?()
     }
 

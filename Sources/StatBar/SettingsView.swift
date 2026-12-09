@@ -20,6 +20,7 @@ struct SettingsView: View {
     @State private var moduleOrder = Prefs.moduleOrder
     @AppStorage("alertsEnabled") private var alertsEnabled = false
     @AppStorage("alertCPUThreshold") private var cpuThreshold = 90
+    @AppStorage("alertCPUDuration") private var cpuAlertDuration = 30
     @AppStorage("alertBatteryThreshold") private var batteryThreshold = 20
     @AppStorage("alertTemperatureThreshold") private var temperatureThreshold = 90
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -91,7 +92,12 @@ struct SettingsView: View {
                     Text("首次启用时请允许 StatBar 发送通知；若曾拒绝，可在系统设置的通知中开启。")
                         .font(.caption).foregroundStyle(.secondary)
                     Stepper("CPU 持续高于 \(cpuThreshold)%", value: $cpuThreshold, in: 50...100, step: 5)
-                    Text("持续 30 秒后提醒").font(.caption).foregroundStyle(.secondary)
+                    Picker("CPU 提醒延迟", selection: $cpuAlertDuration) {
+                        Text("10 秒").tag(10)
+                        Text("30 秒").tag(30)
+                        Text("60 秒").tag(60)
+                        Text("120 秒").tag(120)
+                    }
                     Stepper("电量低于或等于 \(batteryThreshold)%", value: $batteryThreshold, in: 5...50, step: 5)
                     Stepper("温度达到 \(temperatureThreshold)°C", value: $temperatureThreshold, in: 60...110, step: 5)
                     Text("内存压力进入警告或严重状态时提醒；温度阈值按摄氏度判断。")
