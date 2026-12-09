@@ -75,11 +75,34 @@ struct ProcList: View {
     }
 }
 
+struct CoreHistoryChart: View {
+    let histories: [[HistorySample]]
+    @State private var selectedCore = 0
+
+    @ViewBuilder var body: some View {
+        if !histories.isEmpty {
+            let core = min(max(selectedCore, 0), histories.count - 1)
+            Picker("核心", selection: Binding(
+                get: { core },
+                set: { selectedCore = $0 }
+            )) {
+                ForEach(histories.indices, id: \.self) { index in
+                    Text("核心 \(index + 1)").tag(index)
+                }
+            }
+            .pickerStyle(.menu)
+            HistoryChart(values: histories[core], color: .blue, maxY: 100)
+        }
+    }
+}
+
 struct ModuleDetailView: View {
     let module: Module
     var group: [Module] = []
     var maxDetailHeight: CGFloat = 640
     @State private var selected: Module?
+    @AppStorage("diskVolumePath") private var diskVolumePath = "/"
+    @State private var diskVolumes: [DiskVolume] = []
     @EnvironmentObject var m: Monitor
     private var current: Module { selected ?? module }
 
@@ -139,6 +162,10 @@ struct ModuleDetailView: View {
                     }.frame(height: 36)
                 }
             }
+            if !m.cpuCoreHistory.isEmpty {
+                SectionTitle(text: "单核心历史")
+                CoreHistoryChart(histories: m.cpuCoreHistory)
+            }
             SectionTitle(text: "占用最高的进程")
             ProcList(procs: m.topCPU, showMem: false)
         }
@@ -182,6 +209,8 @@ struct ModuleDetailView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("\(Fmt.bytes(m.mem.used)) / \(Fmt.bytes(m.mem.total))").font(.title3.weight(.semibold)).monospacedDigit()
             HistoryChart(values: m.memHistory, color: pressureColor, maxY: 100)
+            SectionTitle(text: "内存压力历史")
+            HistoryChart(values: m.memoryPressureHistory, color: pressureColor, maxY: 4)
             HStack {
                 Text("内存压力").foregroundStyle(.secondary)
                 Spacer()
@@ -202,6 +231,18 @@ struct ModuleDetailView: View {
 
     private var diskView: some View {
         VStack(alignment: .leading, spacing: 6) {
+            Picker("卷宗", selection: $diskVolumePath) {
+                if !diskVolumes.contains(where: { $0.path == diskVolumePath }) {
+                    let fallback = diskVolumePath == "/" ? "启动卷宗" : "\(URL(fileURLWithPath: diskVolumePath).lastPathComponent)（未挂载）"
+                    Text(fallback).tag(diskVolumePath)
+                }
+                ForEach(diskVolumes) { volume in
+                    Text("\(volume.name) — \(volume.path)").tag(volume.path)
+                }
+            }
+            .pickerStyle(.menu)
+            Text("容量对应所选卷宗；读写速率统计整个设备。")
+                .font(.caption).foregroundStyle(.secondary)
             Text(m.disk.name).font(.callout.weight(.medium))
             Bar(fraction: m.disk.usedFraction, color: m.disk.usedFraction > 0.9 ? .red : .blue)
             Row(label: "已用", value: Fmt.fileBytes(m.disk.used))
@@ -212,6 +253,7 @@ struct ModuleDetailView: View {
             SectionTitle(text: "写入 \(Fmt.rate(m.disk.writeRate))")
             HistoryChart(values: m.diskWriteHistory, color: .orange)
         }
+        .task { diskVolumes = DiskCollector.mountedVolumes() }
     }
 
     private var netView: some View {

@@ -63,6 +63,11 @@ struct SettingsView: View {
                         catch { launchAtLogin = SMAppService.mainApp.status == .enabled }
                     }
             }
+            Section("数据导出") {
+                Button("导出当前历史数据 CSV…") { HistoryExporter.export(Monitor.shared) }
+                Text("导出当前内存中保留的历史样本（最多 15 分钟）；未采集的模块不会包含数据。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("网络") {
                 Picker("接口", selection: $networkInterface) {
                     Text("自动（汇总活动 en* 网卡）").tag("auto")

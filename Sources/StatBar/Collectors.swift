@@ -26,6 +26,12 @@ struct MemStats {
     var usedFraction: Double { total == 0 ? 0 : Double(used) / Double(total) }
 }
 
+struct DiskVolume: Identifiable {
+    var path: String
+    var name: String
+    var id: String { path }
+}
+
 struct DiskStats {
     var total: UInt64 = 0
     var free: UInt64 = 0
@@ -194,9 +200,10 @@ final class DiskCollector {
 
     init() { _ = sample() }
 
-    func sample() -> DiskStats {
+    func sample(volumePath: String = "/") -> DiskStats {
         var d = DiskStats()
-        let url = URL(fileURLWithPath: "/")
+        let url = URL(fileURLWithPath: volumePath, isDirectory: true)
+        d.name = volumePath == "/" ? d.name : url.lastPathComponent
         if let v = try? url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeNameKey]) {
             d.total = UInt64(max(0, v.volumeTotalCapacity ?? 0))
             // Available-for-important-usage includes purgeable space and may even exceed the size.
@@ -215,6 +222,23 @@ final class DiskCollector {
         }
         last = (r, w, now)
         return d
+    }
+
+    static func mountedVolumes() -> [DiskVolume] {
+        let keys: Set<URLResourceKey> = [.volumeNameKey]
+        let urls = FileManager.default.mountedVolumeURLs(
+            includingResourceValuesForKeys: Array(keys), options: [.skipHiddenVolumes]) ?? []
+        return urls.compactMap { url in
+            let path = url.standardizedFileURL.path
+            guard !path.isEmpty else { return nil }
+            let values = try? url.resourceValues(forKeys: keys)
+            let fallback = path == "/" ? "Macintosh HD" : url.lastPathComponent
+            return DiskVolume(path: path, name: values?.volumeName ?? fallback)
+        }.sorted {
+            if $0.path == "/" { return $1.path != "/" }
+            if $1.path == "/" { return false }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
     }
 
     static func ioBytes() -> (UInt64, UInt64) {

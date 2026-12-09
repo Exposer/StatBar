@@ -46,7 +46,7 @@ enum Prefs {
             "interval": 2.0, "fahrenheit": false, "showGraphs": true, "combineCore": true,
             "alertsEnabled": false, "alertCPUThreshold": 90,
             "alertBatteryThreshold": 20, "alertTemperatureThreshold": 90,
-            "networkInterface": "auto", "historyMinutes": 2,
+            "networkInterface": "auto", "historyMinutes": 2, "diskVolumePath": "/",
             "moduleOrder": Module.allCases.map(\.rawValue).joined(separator: ",")
         ]
         for m in Module.allCases { d[m.key] = m.defaultEnabled }
@@ -57,6 +57,7 @@ enum Prefs {
     static var showGraphs: Bool { UserDefaults.standard.bool(forKey: "showGraphs") }
     static var fahrenheit: Bool { UserDefaults.standard.bool(forKey: "fahrenheit") }
     static var networkInterface: String { UserDefaults.standard.string(forKey: "networkInterface") ?? "auto" }
+    static var diskVolumePath: String { UserDefaults.standard.string(forKey: "diskVolumePath") ?? "/" }
     static var alertsEnabled: Bool { UserDefaults.standard.bool(forKey: "alertsEnabled") }
     static var alertCPUThreshold: Int { min(100, max(50, UserDefaults.standard.integer(forKey: "alertCPUThreshold"))) }
     static var alertBatteryThreshold: Int { min(50, max(5, UserDefaults.standard.integer(forKey: "alertBatteryThreshold"))) }
@@ -98,7 +99,9 @@ final class Monitor: ObservableObject {
     @Published var procs: [ProcInfo] = []
 
     @Published var cpuHistory: [HistorySample] = []
+    @Published var cpuCoreHistory: [[HistorySample]] = []
     @Published var memHistory: [HistorySample] = []
+    @Published var memoryPressureHistory: [HistorySample] = []
     @Published var downHistory: [HistorySample] = []
     @Published var upHistory: [HistorySample] = []
     @Published var diskReadHistory: [HistorySample] = []
@@ -157,6 +160,21 @@ final class Monitor: ObservableObject {
         fanHistory = updated
     }
 
+    private func recordCoreHistory(_ values: [Double]) {
+        guard !values.isEmpty else { return }
+        let now = Date()
+        let cutoff = now.addingTimeInterval(-Self.historyRetention)
+        var histories = cpuCoreHistory.count == values.count
+            ? cpuCoreHistory : Array(repeating: [], count: values.count)
+        for index in values.indices {
+            var samples = histories[index]
+            samples.append(HistorySample(time: now, value: values[index]))
+            samples.removeAll { $0.time < cutoff }
+            histories[index] = samples
+        }
+        cpuCoreHistory = histories
+    }
+
     private func tick() {
         tickCount += 1
         let enabled = Set(Module.allCases.filter(\.isEnabled))
@@ -167,7 +185,11 @@ final class Monitor: ObservableObject {
             enabled.contains(m) || open == m || (alertsEnabled && alertModules.contains(m))
         }
 
-        if need(.cpu) { cpu = cpuC.sample(); push(&cpuHistory, cpu.total) }
+        if need(.cpu) {
+            cpu = cpuC.sample()
+            push(&cpuHistory, cpu.total)
+            recordCoreHistory(cpu.perCore)
+        }
         if need(.gpu) {
             gpu = GPUCollector.sample()
             gpu.tempC = sensors.gpu
@@ -177,9 +199,13 @@ final class Monitor: ObservableObject {
             fans = FanCollector.sample()
             recordFanHistory(fans)
         }
-        if need(.memory) { mem = MemCollector.sample(); push(&memHistory, mem.usedFraction * 100) }
+        if need(.memory) {
+            mem = MemCollector.sample()
+            push(&memHistory, mem.usedFraction * 100)
+            push(&memoryPressureHistory, Double(mem.pressure))
+        }
         if need(.disk) {
-            disk = diskC.sample()
+            disk = diskC.sample(volumePath: Prefs.diskVolumePath)
             push(&diskReadHistory, disk.readRate); push(&diskWriteHistory, disk.writeRate)
         }
         if need(.network) {
