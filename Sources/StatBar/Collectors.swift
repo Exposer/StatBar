@@ -37,9 +37,15 @@ struct DiskStats {
     var usedFraction: Double { total == 0 ? 0 : Double(used) / Double(total) }
 }
 
+struct NetInterfaceCounters {
+    var rx: UInt64 = 0
+    var tx: UInt64 = 0
+}
+
 struct NetStats {
     var down = 0.0, up = 0.0
     var totalDown: UInt64 = 0, totalUp: UInt64 = 0
+    var interfaceName = "自动"
 }
 
 struct BatteryStats {
@@ -235,39 +241,82 @@ final class DiskCollector {
 final class NetCollector {
     private var last: (rx: UInt64, tx: UInt64, t: Date)?
     private var base: (rx: UInt64, tx: UInt64)?
+    private var activeSelection: String?
 
-    init() { _ = sample() }
+    init() { _ = sample(interface: "auto") }
 
-    func sample() -> NetStats {
-        let (rx, tx) = Self.counters()
-        let now = Date()
-        var n = NetStats()
-        if let b = base, rx >= b.rx, tx >= b.tx {
-            n.totalDown = rx - b.rx
-            n.totalUp = tx - b.tx
+    func sample(interface selection: String = "auto") -> NetStats {
+        let available = Self.counters()
+        let counters: NetInterfaceCounters?
+        if selection == "auto" {
+            let physical = available.filter { $0.key.hasPrefix("en") }
+            if physical.isEmpty {
+                counters = nil
+            } else {
+                var aggregate = NetInterfaceCounters()
+                for (_, value) in physical {
+                    aggregate.rx &+= value.rx
+                    aggregate.tx &+= value.tx
+                }
+                counters = aggregate
+            }
         } else {
-            // Interfaces re-created after sleep restart their counters; count the session from now.
-            base = (rx, tx)
+            counters = available[selection]
         }
-        if let l = last {
-            let dt = now.timeIntervalSince(l.t)
-            if dt > 0, rx >= l.rx, tx >= l.tx {
-                n.down = Double(rx - l.rx) / dt
-                n.up = Double(tx - l.tx) / dt
+
+        var stats = NetStats()
+        stats.interfaceName = selection == "auto" ? "自动（en*）" : Self.interfaceTitle(selection)
+        guard let counters else {
+            activeSelection = selection
+            base = nil
+            last = nil
+            return stats
+        }
+        if activeSelection != selection {
+            activeSelection = selection
+            base = nil
+            last = nil
+        }
+
+        let now = Date()
+        if let b = base, counters.rx >= b.rx, counters.tx >= b.tx {
+            stats.totalDown = counters.rx - b.rx
+            stats.totalUp = counters.tx - b.tx
+        } else {
+            // Re-created interfaces restart their counters; count the session from now.
+            base = (counters.rx, counters.tx)
+        }
+        if let previous = last {
+            let dt = now.timeIntervalSince(previous.t)
+            if dt > 0, counters.rx >= previous.rx, counters.tx >= previous.tx {
+                stats.down = Double(counters.rx - previous.rx) / dt
+                stats.up = Double(counters.tx - previous.tx) / dt
             }
         }
-        last = (rx, tx, now)
-        return n
+        last = (counters.rx, counters.tx, now)
+        return stats
     }
 
-    static func counters() -> (UInt64, UInt64) {
+    static func availableInterfaces() -> [String] {
+        counters().keys.filter { $0 != "lo0" }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    static func interfaceTitle(_ name: String) -> String {
+        if name.hasPrefix("utun") || name.hasPrefix("ipsec") || name.hasPrefix("ppp") {
+            return "\(name)（VPN）"
+        }
+        if name.hasPrefix("en") { return "\(name)（Wi-Fi/以太网）" }
+        return name
+    }
+
+    private static func counters() -> [String: NetInterfaceCounters] {
         var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
         var len = 0
-        guard sysctl(&mib, 6, nil, &len, nil, 0) == 0, len > 0 else { return (0, 0) }
+        guard sysctl(&mib, 6, nil, &len, nil, 0) == 0, len > 0 else { return [:] }
         var buf = [UInt8](repeating: 0, count: len)
-        guard sysctl(&mib, 6, &buf, &len, nil, 0) == 0 else { return (0, 0) }
-        var rx: UInt64 = 0, tx: UInt64 = 0
+        guard sysctl(&mib, 6, &buf, &len, nil, 0) == 0 else { return [:] }
         let dataLength = min(len, buf.count)
+        var result: [String: NetInterfaceCounters] = [:]
         buf.withUnsafeBytes { raw in
             var off = 0
             while off <= dataLength - MemoryLayout<if_msghdr>.size {
@@ -277,19 +326,21 @@ final class NetCollector {
                 guard messageLength >= MemoryLayout<if_msghdr>.size, messageLength <= remaining else { break }
                 if Int32(hdr.ifm_type) == RTM_IFINFO2,
                    messageLength >= MemoryLayout<if_msghdr2>.size {
-                    let m = raw.loadUnaligned(fromByteOffset: off, as: if_msghdr2.self)
+                    let message = raw.loadUnaligned(fromByteOffset: off, as: if_msghdr2.self)
                     var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
-                    if if_indextoname(UInt32(m.ifm_index), &name) != nil,
-                       String(cString: name).hasPrefix("en"),
-                       (m.ifm_flags & IFF_UP) != 0 {
-                        rx &+= m.ifm_data.ifi_ibytes
-                        tx &+= m.ifm_data.ifi_obytes
+                    if if_indextoname(UInt32(message.ifm_index), &name) != nil,
+                       (message.ifm_flags & IFF_UP) != 0 {
+                        let interface = String(cString: name)
+                        var counters = result[interface] ?? NetInterfaceCounters()
+                        counters.rx &+= message.ifm_data.ifi_ibytes
+                        counters.tx &+= message.ifm_data.ifi_obytes
+                        result[interface] = counters
                     }
                 }
                 off += messageLength
             }
         }
-        return (rx, tx)
+        return result
     }
 }
 

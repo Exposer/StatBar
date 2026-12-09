@@ -42,7 +42,12 @@ enum Module: String, CaseIterable, Identifiable {
 
 enum Prefs {
     static func register() {
-        var d: [String: Any] = ["interval": 2.0, "fahrenheit": false, "showGraphs": true, "combineCore": true]
+        var d: [String: Any] = [
+            "interval": 2.0, "fahrenheit": false, "showGraphs": true, "combineCore": true,
+            "alertsEnabled": false, "alertCPUThreshold": 90,
+            "alertBatteryThreshold": 20, "alertTemperatureThreshold": 90,
+            "networkInterface": "auto", "historyMinutes": 2
+        ]
         for m in Module.allCases { d[m.key] = m.defaultEnabled }
         UserDefaults.standard.register(defaults: d)
     }
@@ -50,17 +55,27 @@ enum Prefs {
     static var combineCore: Bool { UserDefaults.standard.bool(forKey: "combineCore") }
     static var showGraphs: Bool { UserDefaults.standard.bool(forKey: "showGraphs") }
     static var fahrenheit: Bool { UserDefaults.standard.bool(forKey: "fahrenheit") }
+    static var networkInterface: String { UserDefaults.standard.string(forKey: "networkInterface") ?? "auto" }
+    static var alertsEnabled: Bool { UserDefaults.standard.bool(forKey: "alertsEnabled") }
+    static var alertCPUThreshold: Int { min(100, max(50, UserDefaults.standard.integer(forKey: "alertCPUThreshold"))) }
+    static var alertBatteryThreshold: Int { min(50, max(5, UserDefaults.standard.integer(forKey: "alertBatteryThreshold"))) }
+    static var alertTemperatureThreshold: Int { min(110, max(60, UserDefaults.standard.integer(forKey: "alertTemperatureThreshold"))) }
+}
+
+struct HistorySample {
+    var time: Date
+    var value: Double
 }
 
 @MainActor
 final class Monitor: ObservableObject {
     static let shared = Monitor()
-    static let historyLength = 60
+    static let historyRetention: TimeInterval = 15 * 60
 
     @Published var cpu = CPUStats()
     @Published var gpu = GPUStats()
     @Published var fans: [FanInfo] = []
-    @Published var gpuHistory: [Double] = []
+    @Published var gpuHistory: [HistorySample] = []
     @Published var mem = MemStats()
     @Published var disk = DiskStats()
     @Published var net = NetStats()
@@ -68,12 +83,12 @@ final class Monitor: ObservableObject {
     @Published var sensors = SensorStats()
     @Published var procs: [ProcInfo] = []
 
-    @Published var cpuHistory: [Double] = []
-    @Published var memHistory: [Double] = []
-    @Published var downHistory: [Double] = []
-    @Published var upHistory: [Double] = []
-    @Published var diskReadHistory: [Double] = []
-    @Published var diskWriteHistory: [Double] = []
+    @Published var cpuHistory: [HistorySample] = []
+    @Published var memHistory: [HistorySample] = []
+    @Published var downHistory: [HistorySample] = []
+    @Published var upHistory: [HistorySample] = []
+    @Published var diskReadHistory: [HistorySample] = []
+    @Published var diskWriteHistory: [HistorySample] = []
 
     /// Module whose popover is currently open (enables the more expensive collectors).
     var openModule: Module? {
@@ -87,6 +102,7 @@ final class Monitor: ObservableObject {
     private let sensorC = SensorCollector()
     private var timer: Timer?
     private var tickCount = 0
+    private var lastNetworkInterface: String?
     private var procBusy = false
     private var sensorBusy = false
 
@@ -103,16 +119,22 @@ final class Monitor: ObservableObject {
         timer = t
     }
 
-    private func push(_ arr: inout [Double], _ v: Double) {
-        arr.append(v)
-        if arr.count > Self.historyLength { arr.removeFirst(arr.count - Self.historyLength) }
+    private func push(_ arr: inout [HistorySample], _ value: Double) {
+        let now = Date()
+        arr.append(HistorySample(time: now, value: value))
+        let cutoff = now.addingTimeInterval(-Self.historyRetention)
+        while let first = arr.first, first.time < cutoff { arr.removeFirst() }
     }
 
     private func tick() {
         tickCount += 1
         let enabled = Set(Module.allCases.filter(\.isEnabled))
         let open = openModule
-        func need(_ m: Module) -> Bool { enabled.contains(m) || open == m }
+        let alertsEnabled = Prefs.alertsEnabled
+        let alertModules: Set<Module> = [.cpu, .memory, .battery, .sensors]
+        func need(_ m: Module) -> Bool {
+            enabled.contains(m) || open == m || (alertsEnabled && alertModules.contains(m))
+        }
 
         if need(.cpu) { cpu = cpuC.sample(); push(&cpuHistory, cpu.total) }
         if need(.gpu) {
@@ -127,7 +149,13 @@ final class Monitor: ObservableObject {
             push(&diskReadHistory, disk.readRate); push(&diskWriteHistory, disk.writeRate)
         }
         if need(.network) {
-            net = netC.sample()
+            let selection = Prefs.networkInterface
+            if lastNetworkInterface != selection {
+                lastNetworkInterface = selection
+                downHistory.removeAll(keepingCapacity: true)
+                upHistory.removeAll(keepingCapacity: true)
+            }
+            net = netC.sample(interface: selection)
             push(&downHistory, net.down); push(&upHistory, net.up)
         }
         if need(.battery) { battery = BatteryCollector.sample() }
@@ -135,6 +163,8 @@ final class Monitor: ObservableObject {
             refreshSensors()
         }
         if open == .cpu || open == .memory, tickCount % 2 == 0 { refreshProcs() }
+        AlertManager.shared.evaluate(cpuPercent: cpu.total, memoryPressure: mem.pressure,
+                                     battery: battery, cpuTemperature: sensors.cpu)
         onTick?()
     }
 

@@ -11,9 +11,16 @@ struct ModuleToggle: View {
 
 struct SettingsView: View {
     @AppStorage("interval") private var interval = 2.0
+    @AppStorage("historyMinutes") private var historyMinutes = 2
     @AppStorage("fahrenheit") private var fahrenheit = false
     @AppStorage("showGraphs") private var showGraphs = true
     @AppStorage("combineCore") private var combineCore = true
+    @AppStorage("networkInterface") private var networkInterface = "auto"
+    @State private var availableNetworkInterfaces: [String] = []
+    @AppStorage("alertsEnabled") private var alertsEnabled = false
+    @AppStorage("alertCPUThreshold") private var cpuThreshold = 90
+    @AppStorage("alertBatteryThreshold") private var batteryThreshold = 20
+    @AppStorage("alertTemperatureThreshold") private var temperatureThreshold = 90
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
@@ -25,6 +32,10 @@ struct SettingsView: View {
                 Picker("刷新间隔", selection: $interval) {
                     Text("1 秒").tag(1.0); Text("2 秒").tag(2.0); Text("5 秒").tag(5.0)
                 }
+                Picker("历史图表范围", selection: $historyMinutes) {
+                    Text("1 分钟").tag(1); Text("2 分钟").tag(2)
+                    Text("5 分钟").tag(5); Text("15 分钟").tag(15)
+                }
                 Toggle("合并 CPU / GPU / 内存为一项", isOn: $combineCore)
                 Toggle("菜单栏显示迷你图（关闭可节省空间）", isOn: $showGraphs)
                 Toggle("使用华氏度", isOn: $fahrenheit)
@@ -34,9 +45,39 @@ struct SettingsView: View {
                         catch { launchAtLogin = SMAppService.mainApp.status == .enabled }
                     }
             }
+            Section("网络") {
+                Picker("接口", selection: $networkInterface) {
+                    Text("自动（汇总活动 en* 网卡）").tag("auto")
+                    if networkInterface != "auto", !availableNetworkInterfaces.contains(networkInterface) {
+                        Text("\(NetCollector.interfaceTitle(networkInterface))（未连接）").tag(networkInterface)
+                    }
+                    ForEach(availableNetworkInterfaces, id: \.self) { name in
+                        Text(NetCollector.interfaceTitle(name)).tag(name)
+                    }
+                }
+                Text("自动模式汇总活动的 Wi-Fi/以太网；可选择 VPN 或其他单个接口，避免重复统计隧道流量。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .task { availableNetworkInterfaces = NetCollector.availableInterfaces() }
+            Section("状态提醒") {
+                Toggle("启用系统通知", isOn: $alertsEnabled)
+                    .onChange(of: alertsEnabled) { _, enabled in
+                        if enabled { AlertManager.shared.requestAuthorization() }
+                    }
+                if alertsEnabled {
+                    Text("首次启用时请允许 StatBar 发送通知；若曾拒绝，可在系统设置的通知中开启。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Stepper("CPU 持续高于 \(cpuThreshold)%", value: $cpuThreshold, in: 50...100, step: 5)
+                    Text("持续 30 秒后提醒").font(.caption).foregroundStyle(.secondary)
+                    Stepper("电量低于或等于 \(batteryThreshold)%", value: $batteryThreshold, in: 5...50, step: 5)
+                    Stepper("温度达到 \(temperatureThreshold)°C", value: $temperatureThreshold, in: 60...110, step: 5)
+                    Text("内存压力进入警告或严重状态时提醒；温度阈值按摄氏度判断。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 360, height: 460)
+        .frame(width: 360, height: 700)
     }
 }
 

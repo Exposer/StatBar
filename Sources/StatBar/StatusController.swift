@@ -67,7 +67,9 @@ final class StatusController: NSObject, NSPopoverDelegate {
         for (m, it) in items { it.button?.image = render(m) }
     }
 
-    private func g(_ h: [Double]) -> [Double]? { Prefs.showGraphs ? h : nil }
+    private func g(_ history: [HistorySample]) -> [Double]? {
+        Prefs.showGraphs ? history.suffix(32).map(\.value) : nil
+    }
 
     private func render(_ m: Module) -> NSImage {
         let grp = group(for: m)

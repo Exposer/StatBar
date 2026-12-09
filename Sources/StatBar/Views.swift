@@ -2,27 +2,32 @@ import SwiftUI
 import Charts
 
 struct HistoryChart: View {
-    let values: [Double]
+    let values: [HistorySample]
     var color: Color = .blue
     var maxY: Double?
+    @AppStorage("historyMinutes") private var historyMinutes = 2
 
     var body: some View {
-        let finiteIndices = values.indices.filter { values[$0].isFinite }
-        let finiteTop = max(values.filter(\.isFinite).max() ?? 1, 1)
+        let minutes = min(15, max(1, historyMinutes))
+        let now = Date()
+        let start = now.addingTimeInterval(TimeInterval(-minutes * 60))
+        let visible = values.filter { $0.time >= start && $0.value.isFinite }
+        let finiteTop = max(visible.map(\.value).max() ?? 1, 1)
         let top = maxY.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? finiteTop
         Chart {
-            ForEach(finiteIndices, id: \.self) { i in
-                AreaMark(x: .value("t", i), y: .value("v", values[i]))
+            ForEach(visible.indices, id: \.self) { i in
+                let point = visible[i]
+                AreaMark(x: .value("time", point.time), y: .value("value", point.value))
                     .foregroundStyle(color.opacity(0.25))
                     .interpolationMethod(.monotone)
-                LineMark(x: .value("t", i), y: .value("v", values[i]))
+                LineMark(x: .value("time", point.time), y: .value("value", point.value))
                     .foregroundStyle(color)
                     .interpolationMethod(.monotone)
             }
         }
         .chartXAxis(.hidden)
         .chartYAxis(.hidden)
-        .chartXScale(domain: 0...(Monitor.historyLength - 1))
+        .chartXScale(domain: start...now)
         .chartYScale(domain: 0...top)
         .frame(height: 60)
     }
@@ -209,12 +214,13 @@ struct ModuleDetailView: View {
 
     private var netView: some View {
         VStack(alignment: .leading, spacing: 6) {
+            Row(label: "接口", value: m.net.interfaceName)
             SectionTitle(text: "下载 \(Fmt.rate(m.net.down))")
             HistoryChart(values: m.downHistory, color: .green)
             SectionTitle(text: "上传 \(Fmt.rate(m.net.up))")
             HistoryChart(values: m.upHistory, color: .red)
-            Row(label: "本次运行已下载", value: Fmt.fileBytes(m.net.totalDown))
-            Row(label: "本次运行已上传", value: Fmt.fileBytes(m.net.totalUp))
+            Row(label: "当前选择已下载", value: Fmt.fileBytes(m.net.totalDown))
+            Row(label: "当前选择已上传", value: Fmt.fileBytes(m.net.totalUp))
         }
     }
 
