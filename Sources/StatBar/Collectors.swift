@@ -262,61 +262,54 @@ final class DiskCollector {
 // MARK: - Network
 
 final class NetCollector {
-    private var last: (rx: UInt64, tx: UInt64, t: Date)?
-    private var base: (rx: UInt64, tx: UInt64)?
+    /// Counters per interface from the previous sample. Deltas are taken per interface: summing
+    /// first would add an interface's whole lifetime counter as a one-tick spike when it comes up
+    /// (e.g. Wi-Fi reconnecting) and look like a counter reset when one goes down.
+    private var lastCounters: [String: NetInterfaceCounters] = [:]
+    private var lastTime: Date?
+    private var totalDown: UInt64 = 0
+    private var totalUp: UInt64 = 0
     private var activeSelection: String?
 
     init() { _ = sample(interface: "auto") }
 
     func sample(interface selection: String = "auto") -> NetStats {
         let available = Self.counters()
-        let counters: NetInterfaceCounters?
-        if selection == "auto" {
-            let physical = available.filter { $0.key.hasPrefix("en") }
-            if physical.isEmpty {
-                counters = nil
-            } else {
-                var aggregate = NetInterfaceCounters()
-                for (_, value) in physical {
-                    aggregate.rx &+= value.rx
-                    aggregate.tx &+= value.tx
-                }
-                counters = aggregate
-            }
-        } else {
-            counters = available[selection]
-        }
+        let included = selection == "auto"
+            ? available.filter { $0.key.hasPrefix("en") }
+            : available.filter { $0.key == selection }
 
         var stats = NetStats()
         stats.interfaceName = selection == "auto" ? L10n.text("自动（en*）", "Automatic (en*)") : Self.interfaceTitle(selection)
-        guard let counters else {
-            activeSelection = selection
-            base = nil
-            last = nil
-            return stats
-        }
         if activeSelection != selection {
             activeSelection = selection
-            base = nil
-            last = nil
+            lastCounters = [:]
+            lastTime = nil
+            totalDown = 0
+            totalUp = 0
         }
 
         let now = Date()
-        if let b = base, counters.rx >= b.rx, counters.tx >= b.tx {
-            stats.totalDown = counters.rx - b.rx
-            stats.totalUp = counters.tx - b.tx
-        } else {
-            // Re-created interfaces restart their counters; count the session from now.
-            base = (counters.rx, counters.tx)
+        var down: UInt64 = 0, up: UInt64 = 0
+        for (name, c) in included {
+            // A newly seen interface only sets its baseline; a decrease means the counters restarted.
+            guard let p = lastCounters[name], c.rx >= p.rx, c.tx >= p.tx else { continue }
+            down &+= c.rx - p.rx
+            up &+= c.tx - p.tx
         }
-        if let previous = last {
-            let dt = now.timeIntervalSince(previous.t)
-            if dt > 0, counters.rx >= previous.rx, counters.tx >= previous.tx {
-                stats.down = Double(counters.rx - previous.rx) / dt
-                stats.up = Double(counters.tx - previous.tx) / dt
+        if let t = lastTime {
+            let dt = now.timeIntervalSince(t)
+            if dt > 0 {
+                stats.down = Double(down) / dt
+                stats.up = Double(up) / dt
             }
         }
-        last = (counters.rx, counters.tx, now)
+        totalDown &+= down
+        totalUp &+= up
+        stats.totalDown = totalDown
+        stats.totalUp = totalUp
+        lastCounters = included
+        lastTime = now
         return stats
     }
 

@@ -117,10 +117,13 @@ final class Monitor: ObservableObject {
     @Published var diskReadHistory: [HistorySample] = []
     @Published var diskWriteHistory: [HistorySample] = []
 
-    /// Module whose popover is currently open (enables the more expensive collectors).
-    var openModule: Module? {
-        didSet { if openModule == .cpu || openModule == .memory { refreshProcs() } }
+    /// Modules shown in the open popover (a combined item shows several); enables the more
+    /// expensive collectors. The host alone is not enough: with GPU first in the combined item,
+    /// the CPU and memory tabs would never get a process list.
+    var openModules: Set<Module> = [] {
+        didSet { if needsProcs, openModules != oldValue { refreshProcs() } }
     }
+    private var needsProcs: Bool { openModules.contains(.cpu) || openModules.contains(.memory) }
     var onTick: (() -> Void)?
 
     private let cpuC = CPUCollector()
@@ -190,11 +193,11 @@ final class Monitor: ObservableObject {
         tickCount += 1
         let now = Date()
         let enabled = Set(Module.allCases.filter(\.isEnabled))
-        let open = openModule
+        let open = openModules
         let alertsEnabled = Prefs.alertsEnabled
         let alertModules: Set<Module> = [.cpu, .memory, .battery, .sensors]
         func need(_ m: Module) -> Bool {
-            enabled.contains(m) || open == m || (alertsEnabled && alertModules.contains(m))
+            enabled.contains(m) || open.contains(m) || (alertsEnabled && alertModules.contains(m))
         }
 
         if need(.cpu) {
@@ -240,10 +243,10 @@ final class Monitor: ObservableObject {
         }
         // Not "while readings are empty": on a machine without HID thermal sensors that would
         // rescan on every tick forever. One immediate scan at startup is enough.
-        if need(.sensors) || need(.gpu), tickCount % 2 == 0 || open == .sensors || tickCount == 1 {
+        if need(.sensors) || need(.gpu), tickCount % 2 == 0 || open.contains(.sensors) || tickCount == 1 {
             refreshSensors()
         }
-        if open == .cpu || open == .memory, tickCount % 2 == 0 { refreshProcs() }
+        if needsProcs, tickCount % 2 == 0 { refreshProcs() }
         AlertManager.shared.evaluate(cpuPercent: cpu.total, memoryPressure: mem.pressure,
                                      battery: battery, cpuTemperature: sensors.cpu,
                                      thermalState: sensors.thermal)

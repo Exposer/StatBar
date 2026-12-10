@@ -5,7 +5,10 @@ import UserNotifications
 final class AlertManager {
     static let shared = AlertManager()
 
-    private let center = UNUserNotificationCenter.current()
+    /// UNUserNotificationCenter raises an exception in a process without an app bundle
+    /// (e.g. the bare `swift build` binary), so only touch it when running from StatBar.app.
+    private lazy var center: UNUserNotificationCenter? =
+        Bundle.main.bundleIdentifier == nil ? nil : UNUserNotificationCenter.current()
     private var cpuHighSince: Date?
     private var lastCPUEvaluation: Date?
     private var cpuAlertSent = false
@@ -16,6 +19,10 @@ final class AlertManager {
     private var previousMemoryPressure = 1
 
     func requestAuthorization() {
+        guard let center else {
+            UserDefaults.standard.set(false, forKey: "alertsEnabled")
+            return
+        }
         center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
             guard !granted else { return }
             // Denied: turn the preference off so the settings toggle matches reality.
@@ -147,7 +154,7 @@ final class AlertManager {
             content: content,
             trigger: nil
         )
-        center.add(request) { _ in }
+        center?.add(request) { _ in }
     }
 
     private func reset() {

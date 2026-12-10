@@ -150,14 +150,14 @@ final class StatusController: NSObject, NSPopoverDelegate {
         p.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover = p
         shownModule = m
-        monitor.openModule = m
+        monitor.openModules = Set(group(for: m))
     }
 
     private func closePopover() {
         popover?.close()
         popover = nil
         shownModule = nil
-        monitor.openModule = nil
+        monitor.openModules = []
     }
 
     func popoverDidClose(_ notification: Notification) {
@@ -166,7 +166,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
         guard (notification.object as? NSPopover) === popover else { return }
         popover = nil
         shownModule = nil
-        monitor.openModule = nil
+        monitor.openModules = []
     }
 
     private func showMenu(for m: Module) {
