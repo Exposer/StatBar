@@ -2,10 +2,11 @@ import Foundation
 
 enum Fmt {
     static func bytes(_ b: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(clamping: b), countStyle: .memory)
+        // ByteCountFormatter renders 0 as "Zero KB"; every other reading is unit-prefixed.
+        b == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: Int64(clamping: b), countStyle: .memory)
     }
     static func fileBytes(_ b: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(clamping: b), countStyle: .file)
+        b == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: Int64(clamping: b), countStyle: .file)
     }
     /// Picks the unit after rounding, so 999 960 B/s reads "1.0M" rather than a wider "1000.0K".
     private static func scaled(_ bps: Double) -> (value: Double, unit: Int) {

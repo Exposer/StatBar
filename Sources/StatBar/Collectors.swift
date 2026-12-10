@@ -335,12 +335,16 @@ final class NetCollector {
         var result: [String: NetInterfaceCounters] = [:]
         buf.withUnsafeBytes { raw in
             var off = 0
-            while off <= dataLength - MemoryLayout<if_msghdr>.size {
-                let hdr = raw.loadUnaligned(fromByteOffset: off, as: if_msghdr.self)
-                let messageLength = Int(hdr.ifm_msglen)
+            // Every routing message carries a 2-byte length and a type byte, but address
+            // and neighbour messages are shorter than if_msghdr. Requiring a full
+            // if_msghdr here would stop the walk at the first address message, which
+            // follows lo0's entry, leaving no en* interface to measure.
+            while off <= dataLength - 4 {
+                let messageLength = Int(raw.loadUnaligned(fromByteOffset: off, as: UInt16.self))
+                let messageType = Int32(raw.loadUnaligned(fromByteOffset: off + 3, as: UInt8.self))
                 let remaining = dataLength - off
-                guard messageLength >= MemoryLayout<if_msghdr>.size, messageLength <= remaining else { break }
-                if Int32(hdr.ifm_type) == RTM_IFINFO2,
+                guard messageLength >= 4, messageLength <= remaining else { break }
+                if messageType == RTM_IFINFO2,
                    messageLength >= MemoryLayout<if_msghdr2>.size {
                     let message = raw.loadUnaligned(fromByteOffset: off, as: if_msghdr2.self)
                     var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
