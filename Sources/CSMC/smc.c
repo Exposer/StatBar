@@ -33,7 +33,18 @@ static int smc_call(SMCKeyData *in, SMCKeyData *out) {
     if (!conn) return 0;
     size_t osz = sizeof(SMCKeyData);
     memset(out, 0, sizeof(SMCKeyData));
-    return IOConnectCallStructMethod(conn, 2, in, sizeof(SMCKeyData), out, &osz) == KERN_SUCCESS && out->result == 0;
+    kern_return_t kr = IOConnectCallStructMethod(conn, 2, in, sizeof(SMCKeyData), out, &osz);
+    if (kr != KERN_SUCCESS) {
+        // Sleep can invalidate the connection; reopen it once and retry.
+        // (A non-zero out->result means "unknown key", which is a valid answer.)
+        IOServiceClose(conn);
+        conn = 0;
+        if (!smc_open()) return 0;
+        osz = sizeof(SMCKeyData);
+        memset(out, 0, sizeof(SMCKeyData));
+        kr = IOConnectCallStructMethod(conn, 2, in, sizeof(SMCKeyData), out, &osz);
+    }
+    return kr == KERN_SUCCESS && out->result == 0;
 }
 
 static double smc_read_number_locked(const char *key, int *ok) {

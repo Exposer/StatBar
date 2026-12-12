@@ -9,6 +9,9 @@ final class StatusController: NSObject, NSPopoverDelegate {
     private var shownModule: Module?
     private let monitor = Monitor.shared
     private var lastSignature = ""
+    /// Rendered-content signature per module; an item is only redrawn when its signature
+    /// changes, so static readouts skip the NSImage creation and text layout every tick.
+    private var rendered: [Module: String] = [:]
     /// Modules merged into one status item, kept in sync with the preferences.
     private var grouped: [Module: [Module]] = [:]
     static let coreModules: [Module] = [.cpu, .gpu, .memory]
@@ -29,6 +32,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
         closePopover()
         for (_, it) in items { NSStatusBar.system.removeStatusItem(it) }
         items = [:]
+        rendered = [:]
         if let f = fallback {
             NSStatusBar.system.removeStatusItem(f)
             fallback = nil
@@ -64,7 +68,45 @@ final class StatusController: NSObject, NSPopoverDelegate {
     }
 
     func refresh() {
-        for (m, it) in items { it.button?.image = render(m) }
+        for (m, it) in items {
+            let sig = signature(m)
+            guard rendered[m] != sig else { continue }
+            rendered[m] = sig
+            it.button?.image = render(m)
+        }
+    }
+
+    /// Cheap description of everything render() would draw for a module. Graph windows are
+    /// included because a tick shifts the window even when the values themselves are stable.
+    private func signature(_ m: Module) -> String {
+        let lang = L10n.language.rawValue
+        let grp = group(for: m)
+        if grp.count > 1 {
+            return grp.map { mod -> String in
+                switch mod {
+                case .cpu: return String(format: "%.0f", monitor.cpu.total)
+                case .gpu: return monitor.gpu.available ? String(format: "%.0f", monitor.gpu.util) : "–"
+                default: return String(format: "%.0f.%d", monitor.mem.usedFraction * 100, monitor.mem.pressure)
+                }
+            }.joined(separator: "|") + "|G\(lang)"
+        }
+        switch m {
+        case .cpu: return "cpu\(String(format: "%.0f", monitor.cpu.total))\(graphSig(monitor.cpuHistory))\(lang)"
+        case .gpu: return "gpu\(monitor.gpu.available)\(String(format: "%.0f", monitor.gpu.util))\(graphSig(monitor.gpuHistory))\(lang)"
+        case .fans: return "fans\(monitor.fans.map { $0.rpm.rounded() })\(lang)"
+        case .memory: return "mem\(String(format: "%.0f", monitor.mem.usedFraction * 100))\(monitor.mem.pressure)\(graphSig(monitor.memHistory))\(lang)"
+        case .disk: return "disk\(monitor.disk.free)\(monitor.disk.readRate.rounded())\(monitor.disk.writeRate.rounded())\(lang)"
+        case .network: return "net\(monitor.net.down.rounded())\(monitor.net.up.rounded())\(lang)"
+        case .battery: return "bat\(monitor.battery.present)\(monitor.battery.percent)\(monitor.battery.charging)"
+        case .sensors: return "sen\(monitor.sensors.cpu.map { $0.rounded() } ?? -1)\(Prefs.fahrenheit)\(lang)"
+        case .clock:
+            Self.clockFormatter.locale = L10n.locale
+            return "clk\(L10n.locale.identifier)\(Self.clockFormatter.string(from: Date()))"
+        }
+    }
+
+    private func graphSig(_ history: [HistorySample]) -> String {
+        Prefs.showGraphs ? history.suffix(32).map(\.value).description : ""
     }
 
     private func g(_ history: [HistorySample]) -> [Double]? {

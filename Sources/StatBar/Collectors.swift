@@ -330,7 +330,14 @@ final class NetCollector {
         var len = 0
         guard sysctl(&mib, 6, nil, &len, nil, 0) == 0, len > 0 else { return [:] }
         var buf = [UInt8](repeating: 0, count: len)
-        guard sysctl(&mib, 6, &buf, &len, nil, 0) == 0 else { return [:] }
+        var kr = sysctl(&mib, 6, &buf, &len, nil, 0)
+        if kr != 0, len > buf.count {
+            // The list can grow between the sizing call and this one; a failed call
+            // reports the new required length, so retry once with it.
+            buf = [UInt8](repeating: 0, count: len)
+            kr = sysctl(&mib, 6, &buf, &len, nil, 0)
+        }
+        guard kr == 0 else { return [:] }
         let dataLength = min(len, buf.count)
         var result: [String: NetInterfaceCounters] = [:]
         buf.withUnsafeBytes { raw in
@@ -481,7 +488,10 @@ enum ProcCollector {
             let f = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
             guard f.count == 4, let pid = Int(f[0]), let cpu = Double(f[1]), cpu.isFinite, cpu >= 0,
                   let rss = UInt64(f[2]), rss <= UInt64.max / 1024 else { continue }
-            out.append(ProcInfo(id: pid, name: String(f[3]), cpu: cpu, rssBytes: rss * 1024))
+            // comm is the full executable path; the lists and popovers only want the name.
+            let path = String(f[3])
+            let name = path.hasPrefix("/") ? (path as NSString).lastPathComponent : path
+            out.append(ProcInfo(id: pid, name: name.isEmpty ? path : name, cpu: cpu, rssBytes: rss * 1024))
         }
         return out
     }
