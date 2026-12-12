@@ -160,32 +160,22 @@ final class Monitor: ObservableObject {
     }
 
     private func recordFanHistory(_ current: [FanInfo], at now: Date) {
-        let cutoff = now.addingTimeInterval(-Self.historyRetention)
         var updated = fanHistory
-        for id in Array(updated.keys) {
-            guard var samples = updated[id] else { continue }
-            samples.removeAll { $0.time < cutoff }
-            if samples.isEmpty { updated.removeValue(forKey: id) } else { updated[id] = samples }
+        let live = Set(current.map(\.id))
+        // Drop fans that are no longer reported; the others are trimmed by push().
+        for id in Array(updated.keys) where !live.contains(id) {
+            let cutoff = now.addingTimeInterval(-Self.historyRetention)
+            if (updated[id]?.last?.time ?? .distantPast) < cutoff { updated.removeValue(forKey: id) }
         }
-        for fan in current {
-            var samples = updated[fan.id] ?? []
-            samples.append(HistorySample(time: now, value: fan.rpm))
-            updated[fan.id] = samples
-        }
+        for fan in current { push(&updated[fan.id, default: []], fan.rpm, at: now) }
         fanHistory = updated
     }
 
     private func recordCoreHistory(_ values: [Double], at now: Date) {
         guard !values.isEmpty else { return }
-        let cutoff = now.addingTimeInterval(-Self.historyRetention)
         var histories = cpuCoreHistory.count == values.count
             ? cpuCoreHistory : Array(repeating: [], count: values.count)
-        for index in values.indices {
-            var samples = histories[index]
-            samples.append(HistorySample(time: now, value: values[index]))
-            samples.removeAll { $0.time < cutoff }
-            histories[index] = samples
-        }
+        for index in values.indices { push(&histories[index], values[index], at: now) }
         cpuCoreHistory = histories
     }
 
