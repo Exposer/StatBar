@@ -203,10 +203,12 @@ final class DiskCollector {
         var d = DiskStats()
         let url = URL(fileURLWithPath: volumePath, isDirectory: true)
         d.name = volumePath == "/" ? d.name : url.lastPathComponent
-        if let v = try? url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeNameKey]) {
+        if let v = try? url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey, .volumeNameKey]) {
             d.total = UInt64(max(0, v.volumeTotalCapacity ?? 0))
-            // Available-for-important-usage includes purgeable space and may even exceed the size.
-            d.free = min(d.total, UInt64(max(0, v.volumeAvailableCapacityForImportantUsage ?? 0)))
+            // Available-for-important-usage includes purgeable space and may even exceed the size;
+            // fall back to the plain available capacity on volumes that do not report it.
+            let available = v.volumeAvailableCapacityForImportantUsage ?? Int64(v.volumeAvailableCapacity ?? 0)
+            d.free = min(d.total, UInt64(max(0, available)))
             d.name = v.volumeName ?? d.name
         }
         let (r, w) = Self.ioBytes()
@@ -376,8 +378,10 @@ final class NetCollector {
 enum BatteryCollector {
     static func sample() -> BatteryStats {
         var b = BatteryStats()
-        let snap = IOPSCopyPowerSourcesInfo().takeRetainedValue()
-        let list = IOPSCopyPowerSourcesList(snap).takeRetainedValue() as [CFTypeRef]
+        guard let snapRef = IOPSCopyPowerSourcesInfo() else { return b }
+        let snap = snapRef.takeRetainedValue()
+        guard let listRef = IOPSCopyPowerSourcesList(snap) else { return b }
+        let list = listRef.takeRetainedValue() as [CFTypeRef]
         for ps in list {
             guard let d = IOPSGetPowerSourceDescription(snap, ps)?.takeUnretainedValue() as? [String: Any],
                   (d[kIOPSTypeKey] as? String) == kIOPSInternalBatteryType else { continue }
@@ -419,7 +423,7 @@ enum BatteryCollector {
 @_silgen_name("IOHIDEventSystemClientCreate")
 private func _hidClientCreate(_ allocator: CFAllocator?) -> Unmanaged<AnyObject>?
 @_silgen_name("IOHIDEventSystemClientSetMatching")
-private func _hidSetMatching(_ client: AnyObject, _ matching: CFDictionary) -> Int32
+private func _hidSetMatching(_ client: AnyObject, _ matching: CFDictionary)
 @_silgen_name("IOHIDEventSystemClientCopyServices")
 private func _hidCopyServices(_ client: AnyObject) -> Unmanaged<CFArray>?
 @_silgen_name("IOHIDServiceClientCopyEvent")
@@ -439,7 +443,7 @@ final class SensorCollector: @unchecked Sendable {
         client = _hidClientCreate(kCFAllocatorDefault)?.takeRetainedValue()
         if let c = client {
             let match: [String: Any] = ["PrimaryUsagePage": 0xff00, "PrimaryUsage": 5]
-            _ = _hidSetMatching(c, match as CFDictionary)
+            _hidSetMatching(c, match as CFDictionary)
         }
     }
 
@@ -482,7 +486,8 @@ enum ProcCollector {
         do { try p.run() } catch { return [] }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        guard let text = String(data: data, encoding: .utf8) else { return [] }
+        // Decode lossily: one process with a non-UTF-8 name must not blank the whole list.
+        let text = String(decoding: data, as: UTF8.self)
         var out: [ProcInfo] = []
         for line in text.split(separator: "\n") {
             let f = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)

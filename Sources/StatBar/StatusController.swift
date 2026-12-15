@@ -27,7 +27,12 @@ final class StatusController: NSObject, NSPopoverDelegate {
     func reconcile() {
         let enabled = Prefs.moduleOrder.filter(\.isEnabled)
         let sig = enabled.map(\.rawValue).joined(separator: ",") + (Prefs.combineCore ? "|C" : "")
-        guard sig != lastSignature else { return }
+        guard sig != lastSignature else {
+            // Non-structural preferences (language, graphs, units) can change without
+            // rebuilding the items; refresh picks them up through the signatures.
+            refresh()
+            return
+        }
         lastSignature = sig
         closePopover()
         for (_, it) in items { NSStatusBar.system.removeStatusItem(it) }
@@ -91,26 +96,37 @@ final class StatusController: NSObject, NSPopoverDelegate {
             }.joined(separator: "|") + "|G\(lang)"
         }
         switch m {
-        case .cpu: return "cpu\(String(format: "%.0f", monitor.cpu.total))\(graphSig(monitor.cpuHistory))\(lang)"
-        case .gpu: return "gpu\(monitor.gpu.available)\(String(format: "%.0f", monitor.gpu.util))\(graphSig(monitor.gpuHistory))\(lang)"
-        case .fans: return "fans\(monitor.fans.map { $0.rpm.rounded() })\(lang)"
-        case .memory: return "mem\(String(format: "%.0f", monitor.mem.usedFraction * 100))\(monitor.mem.pressure)\(graphSig(monitor.memHistory))\(lang)"
-        case .disk: return "disk\(monitor.disk.free)\(monitor.disk.readRate.rounded())\(monitor.disk.writeRate.rounded())\(lang)"
-        case .network: return "net\(monitor.net.down.rounded())\(monitor.net.up.rounded())\(lang)"
-        case .battery: return "bat\(monitor.battery.present)\(monitor.battery.percent)\(monitor.battery.charging)"
-        case .sensors: return "sen\(monitor.sensors.cpu.map { $0.rounded() } ?? -1)\(Prefs.fahrenheit)\(lang)"
+        case .cpu: return "cpu|" + cpuText() + graphSig(monitor.cpuHistory)
+        case .gpu: return "gpu|" + gpuText() + graphSig(monitor.gpuHistory)
+        case .fans: return "fans|" + fanText()
+        case .memory: return "mem|" + memText() + "|\(monitor.mem.pressure)" + graphSig(monitor.memHistory) + "|\(lang)"
+        case .disk: return "disk|" + Fmt.fileBytes(monitor.disk.free)
+        case .network: return "net|↓" + Fmt.compactRate(monitor.net.down) + "|↑" + Fmt.compactRate(monitor.net.up)
+        case .battery: return "bat\(monitor.battery.present)|\(monitor.battery.percent)|\(monitor.battery.charging)"
+        case .sensors: return "sen|" + sensorText()
         case .clock:
             Self.clockFormatter.locale = L10n.locale
-            return "clk\(L10n.locale.identifier)\(Self.clockFormatter.string(from: Date()))"
+            return "clk|\(L10n.locale.identifier)|\(Self.clockFormatter.string(from: Date()))"
         }
     }
 
+    /// Strings shared by signature() and render() so a redraw happens exactly when the
+    /// drawn output changes (including unit conversions such as Fahrenheit).
+    private func cpuText() -> String { String(format: "%.0f%%", monitor.cpu.total) }
+    private func gpuText() -> String { monitor.gpu.available ? String(format: "%.0f%%", monitor.gpu.util) : "–" }
+    private func memText() -> String { String(format: "%.0f%%", monitor.mem.usedFraction * 100) }
+    private func fanText() -> String {
+        monitor.fans.map(\.rpm).max().map { String(format: "%.0f RPM", $0) } ?? "–"
+    }
+    private func sensorText() -> String { monitor.sensors.cpu.map { Fmt.temp($0) } ?? "–" }
+
     private func graphSig(_ history: [HistorySample]) -> String {
-        Prefs.showGraphs ? history.suffix(32).map(\.value).description : ""
+        Prefs.showGraphs ? history.suffix(30).map(\.value).description : ""
     }
 
     private func g(_ history: [HistorySample]) -> [Double]? {
-        Prefs.showGraphs ? history.suffix(32).map(\.value) : nil
+        // 30 samples match the 30 px inner graph width in MenuBarRenderer.draw.
+        Prefs.showGraphs ? history.suffix(30).map(\.value) : nil
     }
 
     private func render(_ m: Module) -> NSImage {
@@ -119,32 +135,31 @@ final class StatusController: NSObject, NSPopoverDelegate {
             return MenuBarRenderer.columns(grp.map { mod in
                 switch mod {
                 case .cpu:
-                    return .init(label: "CPU", value: String(format: "%.0f%%", monitor.cpu.total),
+                    return .init(label: "CPU", value: cpuText(),
                                  fraction: monitor.cpu.total / 100, color: .systemBlue)
                 case .gpu:
-                    return .init(label: "GPU", value: monitor.gpu.available ? String(format: "%.0f%%", monitor.gpu.util) : "–",
+                    return .init(label: "GPU", value: gpuText(),
                                  fraction: monitor.gpu.util / 100, color: .systemPurple)
                 default:
                     let c: NSColor = monitor.mem.pressure >= 4 ? .systemRed : monitor.mem.pressure >= 2 ? .systemOrange : .systemGreen
-                    return .init(label: L10n.text("内存", "RAM"), value: String(format: "%.0f%%", monitor.mem.usedFraction * 100),
+                    return .init(label: L10n.text("内存", "RAM"), value: memText(),
                                  fraction: monitor.mem.usedFraction, color: c)
                 }
             })
         }
         switch m {
         case .cpu:
-            return MenuBarRenderer.image(symbol: nil, lines: ["CPU", String(format: "%.0f%%", monitor.cpu.total)],
+            return MenuBarRenderer.image(symbol: nil, lines: ["CPU", cpuText()],
                                          graph: g(monitor.cpuHistory), color: .systemBlue, reservedText: "100%")
         case .gpu:
-            return MenuBarRenderer.image(symbol: nil, lines: ["GPU", monitor.gpu.available ? String(format: "%.0f%%", monitor.gpu.util) : "–"],
+            return MenuBarRenderer.image(symbol: nil, lines: ["GPU", gpuText()],
                                          graph: g(monitor.gpuHistory), color: .systemPurple, reservedText: "100%")
         case .fans:
-            let rpm = monitor.fans.map(\.rpm).max()
-            return MenuBarRenderer.image(symbol: "fan", lines: [rpm.map { String(format: "%.0f RPM", $0) } ?? "–"],
+            return MenuBarRenderer.image(symbol: "fan", lines: [fanText()],
                                          reservedText: "99999 RPM")
         case .memory:
             let c: NSColor = monitor.mem.pressure >= 4 ? .systemRed : monitor.mem.pressure >= 2 ? .systemOrange : .systemGreen
-            return MenuBarRenderer.image(symbol: nil, lines: [L10n.text("内存", "RAM"), String(format: "%.0f%%", monitor.mem.usedFraction * 100)],
+            return MenuBarRenderer.image(symbol: nil, lines: [L10n.text("内存", "RAM"), memText()],
                                          graph: g(monitor.memHistory), color: c, reservedText: "100%")
         case .disk:
             return MenuBarRenderer.image(symbol: "internaldrive", lines: [Fmt.fileBytes(monitor.disk.free)],
@@ -159,8 +174,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
                 : b.percent > 60 ? "battery.75" : b.percent > 35 ? "battery.50" : b.percent > 10 ? "battery.25" : "battery.0"
             return MenuBarRenderer.image(symbol: sym, lines: ["\(b.percent)%"], reservedText: "100%")
         case .sensors:
-            let t = monitor.sensors.cpu.map { Fmt.temp($0) } ?? "–"
-            return MenuBarRenderer.image(symbol: "thermometer.medium", lines: [t],
+            return MenuBarRenderer.image(symbol: "thermometer.medium", lines: [sensorText()],
                                          reservedText: Prefs.fahrenheit ? "999°F" : "999°C")
         case .clock:
             Self.clockFormatter.locale = L10n.locale

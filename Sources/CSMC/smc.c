@@ -56,6 +56,8 @@ static double smc_read_number_locked(const char *key, int *ok) {
     in.data8 = 9; // read key info
     if (!smc_call(&in, &out)) return 0;
     uint32_t size = out.keyInfo.dataSize, type = out.keyInfo.dataType;
+    // Only keys whose payload fits in the fixed 32-byte data field can be read safely.
+    if (size == 0 || size > sizeof out.bytes) return 0;
     memset(&in, 0, sizeof in);
     in.key = str2key(key);
     in.keyInfo.dataSize = size;
