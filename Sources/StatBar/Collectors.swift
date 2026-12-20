@@ -195,7 +195,10 @@ enum MemCollector {
 // MARK: - Disk
 
 final class DiskCollector {
-    private var last: (r: UInt64, w: UInt64, t: Date)?
+    /// 每个存储驱动上一次的累计读写字节。按驱动分别求差:新出现的驱动只建立基线,
+    /// 避免把它此前累计的字节当成这一次采样间隔里的流量。
+    private var lastCounters: [UInt64: (r: UInt64, w: UInt64)] = [:]
+    private var lastTime: Date?
 
     init() { _ = sample() }
 
@@ -211,17 +214,25 @@ final class DiskCollector {
             d.free = min(d.total, UInt64(max(0, available)))
             d.name = v.volumeName ?? d.name
         }
-        let (r, w) = Self.ioBytes()
         let now = Date()
-        if let l = last {
-            let dt = now.timeIntervalSince(l.t)
-            // A driver that is re-attached after sleep restarts its counters; a decrease is not a rate.
-            if dt > 0, r >= l.r, w >= l.w {
-                d.readRate = Double(r - l.r) / dt
-                d.writeRate = Double(w - l.w) / dt
+        if let counters = Self.ioCounters() {
+            var read: UInt64 = 0, write: UInt64 = 0
+            for (id, c) in counters {
+                // A newly seen driver only sets its baseline; a decrease means the counters restarted.
+                guard let p = lastCounters[id], c.r >= p.r, c.w >= p.w else { continue }
+                read &+= c.r - p.r
+                write &+= c.w - p.w
             }
+            if let t = lastTime {
+                let dt = now.timeIntervalSince(t)
+                if dt > 0 {
+                    d.readRate = Double(read) / dt
+                    d.writeRate = Double(write) / dt
+                }
+            }
+            lastCounters = counters
+            lastTime = now
         }
-        last = (r, w, now)
         return d
     }
 
@@ -242,22 +253,25 @@ final class DiskCollector {
         }
     }
 
-    static func ioBytes() -> (UInt64, UInt64) {
+    /// 按注册表项 ID 返回每个存储驱动的累计读写字节。枚举失败时返回 nil,调用方保留上一次基线。
+    static func ioCounters() -> [UInt64: (r: UInt64, w: UInt64)]? {
         var it: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOBlockStorageDriver"), &it) == KERN_SUCCESS else { return (0, 0) }
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOBlockStorageDriver"), &it) == KERN_SUCCESS else { return nil }
         defer { IOObjectRelease(it) }
-        var r: UInt64 = 0, w: UInt64 = 0
+        var out: [UInt64: (r: UInt64, w: UInt64)] = [:]
         var s = IOIteratorNext(it)
         while s != 0 {
-            if let d = IORegistryEntryCreateCFProperty(s, "Statistics" as CFString, kCFAllocatorDefault, 0)?
+            var id: UInt64 = 0
+            if IORegistryEntryGetRegistryEntryID(s, &id) == KERN_SUCCESS,
+               let d = IORegistryEntryCreateCFProperty(s, "Statistics" as CFString, kCFAllocatorDefault, 0)?
                 .takeRetainedValue() as? [String: Any] {
-                r &+= (d["Bytes (Read)"] as? NSNumber)?.uint64Value ?? 0
-                w &+= (d["Bytes (Write)"] as? NSNumber)?.uint64Value ?? 0
+                out[id] = ((d["Bytes (Read)"] as? NSNumber)?.uint64Value ?? 0,
+                           (d["Bytes (Write)"] as? NSNumber)?.uint64Value ?? 0)
             }
             IOObjectRelease(s)
             s = IOIteratorNext(it)
         }
-        return (r, w)
+        return out
     }
 }
 
